@@ -1,0 +1,1333 @@
+diff --git a/ps2xRuntime/include/runtime/checkpoint/checkpoint.h b/ps2xRuntime/include/runtime/checkpoint/checkpoint.h
+index fda0abf..4160ee0 100644
+--- a/ps2xRuntime/include/runtime/checkpoint/checkpoint.h
++++ b/ps2xRuntime/include/runtime/checkpoint/checkpoint.h
+@@ -198,6 +198,9 @@ namespace ps2x::checkpoint
+                                               std::vector<uint8_t> &out);
+         static CheckpointError deserializeSched(PS2Runtime &runtime,
+                                                 const std::vector<uint8_t> &payload);
++        // SCHED_PAL_003: SCHED v1 (legacy, read-only) or v2 payload; deserializeSched reads the current version.
++        static CheckpointError deserializeSchedVersion(PS2Runtime &runtime,
++                                                       const std::vector<uint8_t> &payload, uint32_t version);
+         static CheckpointError serializeGs(PS2Runtime &runtime,
+                                            std::vector<uint8_t> &out);
+         static CheckpointError deserializeGs(PS2Runtime &runtime,
+diff --git a/ps2xRuntime/include/runtime/checkpoint/checkpoint_format.h b/ps2xRuntime/include/runtime/checkpoint/checkpoint_format.h
+index b7cada4..354600c 100644
+--- a/ps2xRuntime/include/runtime/checkpoint/checkpoint_format.h
++++ b/ps2xRuntime/include/runtime/checkpoint/checkpoint_format.h
+@@ -80,7 +80,10 @@ namespace ps2x::checkpoint
+     inline constexpr uint32_t kCoreSectionVersion = 1u;
+     inline constexpr uint32_t kMemSectionVersion = 1u;
+     inline constexpr uint32_t kMmioSectionVersion = 1u;
+-    inline constexpr uint32_t kSchedSectionVersion = 1u;
++    // SCHED v2 = v1 body + declared guest video mode (4 bytes, ps2xRuntime/src/lib/Kernel/sched_vblank_profile.h).
++    // v1 is still read (legacy, see kLegacySchedV1SectionContracts); it is never written.
++    inline constexpr uint32_t kSchedSectionVersion = 2u;
++    inline constexpr uint32_t kSchedSectionVersionV1 = 1u;
+     inline constexpr uint32_t kGsSectionVersion = 1u;
+     inline constexpr uint32_t kIopSectionVersion = 2u;
+     inline constexpr uint32_t kSifRpcSectionVersion = 1u;
+@@ -148,6 +151,51 @@ namespace ps2x::checkpoint
+     inline constexpr auto kCheckpointCompatId = calculateCheckpointCompatId(
+         kCheckpointRuntimeAbiVersion, kFormatVersion, kRequiredSectionContracts);
+ 
++    // Legacy contract accepted on load: the current contract with only SCHED at v1. A file carrying exactly this
++    // identity must carry exactly these section versions (checked by CheckpointFileReader::parseAndValidate); its
++    // SCHED payload is the v1 body and the video mode is restored as unknown. Every other identity is rejected.
++    constexpr std::array<SectionContract, 12> withSectionVersion(std::array<SectionContract, 12> sections,
++                                                                 SectionId id, uint32_t version)
++    {
++        for (SectionContract &section : sections)
++            if (section.id == id)
++                section.version = version;
++        return sections;
++    }
++    inline constexpr std::array<SectionContract, 12> kLegacySchedV1SectionContracts =
++        withSectionVersion(kRequiredSectionContracts, SectionId::Sched, kSchedSectionVersionV1);
++    inline constexpr auto kCheckpointCompatIdSchedV1 = calculateCheckpointCompatId(
++        kCheckpointRuntimeAbiVersion, kFormatVersion, kLegacySchedV1SectionContracts);
++
++    constexpr bool legacyContractDiffersOnlyInSched()
++    {
++        for (size_t i = 0; i < kRequiredSectionContracts.size(); ++i)
++        {
++            const SectionContract &a = kRequiredSectionContracts[i];
++            const SectionContract &b = kLegacySchedV1SectionContracts[i];
++            if (a.id != b.id)
++                return false;
++            if (a.id == SectionId::Sched ? (a.version != kSchedSectionVersion || b.version != kSchedSectionVersionV1)
++                                         : a.version != b.version)
++                return false;
++        }
++        return true;
++    }
++    static_assert(legacyContractDiffersOnlyInSched(), "the legacy contract may differ from the current one only in SCHED");
++    // Identity carried by every checkpoint written with SCHED v1 (measured on the eight DMC checkpoints of SCHED_PAL_003).
++    inline constexpr std::array<uint8_t, 32> kObservedSchedV1CompatId = {{0xc3u, 0xdbu, 0x86u, 0xc0u, 0x55u, 0xf4u, 0xc1u, 0x9fu, 0x3bu, 0xf4u, 0x96u, 0x29u, 0x8du, 0xfbu, 0x91u, 0x93u, 0x90u, 0x4eu, 0x0bu, 0x7cu, 0x9bu, 0xc8u, 0x32u, 0xa5u, 0xbdu, 0x83u, 0x06u, 0x13u, 0xe7u, 0x5du, 0x4fu, 0xdcu}};
++    constexpr bool sameCompatId(const std::array<uint8_t, 32> &a, const std::array<uint8_t, 32> &b)
++    {
++        for (size_t i = 0; i < a.size(); ++i)
++            if (a[i] != b[i])
++                return false;
++        return true;
++    }
++    static_assert(sameCompatId(kCheckpointCompatIdSchedV1, kObservedSchedV1CompatId),
++                  "the legacy SCHED v1 identity must be the one carried by existing checkpoints");
++    static_assert(kCheckpointRuntimeAbiVersion == 2u && kFormatVersion == 2u,
++                  "the SCHED v1 legacy identity was verified only for ABI 2 / format 2 (SCHED_PAL_003)");
++
+     uint32_t crc32(const uint8_t *data, size_t size, uint32_t seed = 0u);
+ }
+ 
+diff --git a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+index 96923e1..6b69853 100644
+--- a/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
++++ b/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp
+@@ -3,6 +3,7 @@
+ #include "ps2_log.h"
+ #include "ps2_runtime_macros.h"
+ #include "sched_host_debt.h"
++#include "sched_vblank_profile.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -117,6 +118,209 @@ namespace ps2x::sched
+     }
+ }
+ 
++namespace ps2x::sched
++{
++    namespace
++    {
++        constexpr uint64_t kHistoricalVBlankMicroseconds = 16667u; // = kVBlankPeriod
++        constexpr uint64_t kPalVBlankMicroseconds = 20000u;        // 50.00 Hz fields (PCSX2 FrameratePAL default)
++
++        VBlankPeriod periodFromMicroseconds(uint64_t microseconds)
++        {
++            return VBlankPeriod{microsecondsToEeCycles(microseconds), std::chrono::microseconds(microseconds)};
++        }
++
++        uint32_t forcedHzFromEnv()
++        {
++            const char *value = std::getenv("PS2X_SCHED_VBLANK_HZ");
++            if (!value || !*value)
++                return 0u;
++            char *end = nullptr;
++            const unsigned long hz = std::strtoul(value, &end, 10);
++            if (!end || *end != '\0' || hz < 24u || hz > 120u)
++            {
++                std::cerr << "[SCHED:profile] PS2X_SCHED_VBLANK_HZ=" << value << " ignored (need 24..120)" << std::endl;
++                return 0u;
++            }
++            return static_cast<uint32_t>(hz);
++        }
++
++        bool autoProfileFromEnv()
++        {
++            const char *value = std::getenv("PS2X_SCHED_VIDEO_PROFILE");
++            if (!value || !*value || std::strcmp(value, "off") == 0)
++                return false;
++            if (std::strcmp(value, "auto") == 0)
++                return true;
++            std::cerr << "[SCHED:profile] PS2X_SCHED_VIDEO_PROFILE=" << value << " ignored (auto|off)" << std::endl;
++            return false;
++        }
++
++        struct VBlankProfileState
++        {
++            std::atomic<bool> autoProfile{false};
++            std::atomic<uint32_t> forcedHz{0u};
++            // Declared mode, CRT code and interlace packed in one word (see packDeclared), so that a checkpoint
++            // save never reads a torn declaration.
++            std::atomic<uint32_t> declared{0u};
++        };
++
++        constexpr uint8_t kNoCrtMode = 0xFFu;
++        constexpr uint8_t kNoInterlace = 0xFFu;
++
++        uint32_t packDeclared(const DeclaredVideoMode &d)
++        {
++            return static_cast<uint32_t>(d.mode) | (static_cast<uint32_t>(d.crtMode) << 8) |
++                   (static_cast<uint32_t>(d.interlace) << 16);
++        }
++
++        DeclaredVideoMode unpackDeclared(uint32_t v)
++        {
++            return DeclaredVideoMode{static_cast<GuestVideoMode>(v & 0xFFu), static_cast<uint8_t>(v >> 8),
++                                     static_cast<uint8_t>(v >> 16)};
++        }
++
++        uint32_t packedUnknown()
++        {
++            return packDeclared(DeclaredVideoMode{GuestVideoMode::Unknown, kNoCrtMode, kNoInterlace});
++        }
++
++        VBlankProfileState &profileState()
++        {
++            static VBlankProfileState *state = []
++            {
++                auto *s = new VBlankProfileState();
++                s->declared.store(packedUnknown());
++                s->autoProfile.store(autoProfileFromEnv());
++                s->forcedHz.store(forcedHzFromEnv());
++                if (s->autoProfile.load() || s->forcedHz.load() != 0u)
++                    std::cerr << "[SCHED:profile] policy auto=" << (s->autoProfile.load() ? "on" : "off")
++                              << " forced_hz=" << s->forcedHz.load() << std::endl;
++                return s;
++            }();
++            return *state;
++        }
++    }
++
++    GuestVideoMode classifyCrtMode(uint32_t crtMode)
++    {
++        switch (crtMode & 0xFFu)
++        {
++        case 0x0u:
++        case 0x2u:
++            return GuestVideoMode::Ntsc;
++        case 0x1u:
++        case 0x3u:
++            return GuestVideoMode::Pal;
++        default:
++            return GuestVideoMode::Unknown; // VESA, DTV and DVD modes are not profiled
++        }
++    }
++
++    const char *videoModeName(GuestVideoMode mode)
++    {
++        switch (mode)
++        {
++        case GuestVideoMode::Ntsc:
++            return "NTSC";
++        case GuestVideoMode::Pal:
++            return "PAL";
++        default:
++            return "unknown";
++        }
++    }
++
++    void noteGuestVideoMode(uint32_t crtMode, uint32_t interlace, const char *source, uint64_t vsyncTick)
++    {
++        VBlankProfileState &state = profileState();
++        const GuestVideoMode mode = classifyCrtMode(crtMode);
++        const DeclaredVideoMode now{mode, static_cast<uint8_t>(crtMode & 0xFFu), static_cast<uint8_t>(interlace & 1u)};
++        const GuestVideoMode previous = unpackDeclared(state.declared.exchange(packDeclared(now))).mode;
++        if (previous != mode)
++        {
++            const VBlankPeriod next = currentVBlankPeriod();
++            std::cerr << "[SCHED:profile] video mode " << videoModeName(previous) << " -> " << videoModeName(mode)
++                      << " (crt=0x" << std::hex << (crtMode & 0xFFu) << std::dec << " interlace=" << (interlace & 1u)
++                      << ") from " << (source ? source : "?") << " at tick " << vsyncTick << "; VBlank period "
++                      << next.host.count() << " us / " << next.cycles << " EE cycles from the next VBlankStart"
++                      << " (auto=" << (state.autoProfile.load() ? "on" : "off") << ")" << std::endl;
++        }
++    }
++
++    GuestVideoMode guestVideoMode()
++    {
++        return declaredVideoMode().mode;
++    }
++
++    DeclaredVideoMode declaredVideoMode()
++    {
++        return unpackDeclared(profileState().declared.load(std::memory_order_acquire));
++    }
++
++    bool isValidDeclaredVideoMode(const DeclaredVideoMode &d)
++    {
++        if (d.crtMode == kNoCrtMode)
++            return d.mode == GuestVideoMode::Unknown && d.interlace == kNoInterlace;
++        return classifyCrtMode(d.crtMode) == d.mode && d.interlace <= 1u;
++    }
++
++    DeclaredVideoMode undeclaredVideoMode()
++    {
++        return unpackDeclared(packedUnknown());
++    }
++
++    bool restoreDeclaredVideoMode(const DeclaredVideoMode &d, const char *source)
++    {
++        if (!isValidDeclaredVideoMode(d))
++            return false;
++        profileState().declared.store(packDeclared(d), std::memory_order_release);
++        const VBlankPeriod next = currentVBlankPeriod();
++        std::cerr << "[SCHED:profile] video mode restored: " << videoModeName(d.mode);
++        if (d.crtMode != kNoCrtMode)
++            std::cerr << " (crt=0x" << std::hex << static_cast<uint32_t>(d.crtMode) << std::dec
++                      << " interlace=" << static_cast<uint32_t>(d.interlace) << ")";
++        std::cerr << " from " << (source ? source : "?") << "; VBlank period " << next.host.count() << " us / "
++                  << next.cycles << " EE cycles from the next VBlankStart scheduled" << std::endl;
++        return true;
++    }
++
++    VBlankPeriod historicalVBlankPeriod()
++    {
++        return periodFromMicroseconds(kHistoricalVBlankMicroseconds);
++    }
++
++    VBlankPolicy vblankPolicy()
++    {
++        const VBlankProfileState &state = profileState();
++        return VBlankPolicy{state.autoProfile.load(), state.forcedHz.load()};
++    }
++
++    VBlankPeriod currentVBlankPeriod()
++    {
++        const VBlankProfileState &state = profileState();
++        const uint32_t forcedHz = state.forcedHz.load(std::memory_order_acquire);
++        if (forcedHz != 0u)
++            return periodFromMicroseconds((1000000ull + forcedHz / 2u) / forcedHz);
++        if (state.autoProfile.load(std::memory_order_acquire) && guestVideoMode() == GuestVideoMode::Pal)
++            return periodFromMicroseconds(kPalVBlankMicroseconds);
++        return historicalVBlankPeriod(); // unknown mode and NTSC: historical period
++    }
++
++    void setVBlankPolicyForTest(const VBlankPolicy &policy)
++    {
++        VBlankProfileState &state = profileState();
++        state.autoProfile.store(policy.autoProfile);
++        state.forcedHz.store(policy.forcedHz);
++    }
++
++    void resetGuestVideoModeForTest()
++    {
++        profileState().declared.store(packedUnknown());
++    }
++}
++
++
++
+ namespace
+ {
+ 
+@@ -212,8 +416,15 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
+     main.status = EeThreadStatus::Ready;
+     m_threads.emplace(main.id, std::move(main));
+     m_readyQueues[0].push_back(kMainThreadId);
+-    scheduleEvent(m_eeCycle + kVBlankPeriodCycles,
+-                  std::chrono::steady_clock::now() + kVBlankPeriod,
++    uint64_t firstPeriodCycles = kVBlankPeriodCycles;
++    std::chrono::steady_clock::duration firstHostPeriod = kVBlankPeriod;
++    {
++        const ps2x::sched::VBlankPeriod period = ps2x::sched::currentVBlankPeriod();
++        firstPeriodCycles = period.cycles;
++        firstHostPeriod = period.host;
++    }
++    scheduleEvent(m_eeCycle + firstPeriodCycles,
++                  std::chrono::steady_clock::now() + firstHostPeriod,
+                   EeEvent{EeEventType::VBlankStart, 0, 0});
+     publishSnapshot();
+ }
+@@ -2857,11 +3068,28 @@ void EeScheduler::processDueDeadlines()
+                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
+                               scheduled.hostDeadline + kVBlankDuration,
+                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
++                uint64_t nextPeriodCycles = kVBlankPeriodCycles;
++                std::chrono::steady_clock::duration nextHostPeriod = kVBlankPeriod;
++                {
++                    // The period is read here only: the pending VBlankEnd and this VBlankStart keep their deadlines.
++                    const ps2x::sched::VBlankPeriod period = ps2x::sched::currentVBlankPeriod();
++                    nextPeriodCycles = period.cycles;
++                    nextHostPeriod = period.host;
++                    static uint64_t s_lastPeriodCycles = kVBlankPeriodCycles;
++                    if (period.cycles != s_lastPeriodCycles)
++                    {
++                        std::cerr << "[SCHED:profile] tick " << (m_vsyncTick + 1u) << " at cycle "
++                                  << scheduled.deadlineCycle << ": next VBlankStart in " << period.cycles
++                                  << " EE cycles / " << period.host.count() << " us (was " << s_lastPeriodCycles
++                                  << " cycles)" << std::endl;
++                        s_lastPeriodCycles = period.cycles;
++                    }
++                }
+                 // Only the wall-clock deadline is re-based; the EE-cycle deadline and the VBlank order are unchanged.
+                 const auto hostBase =
+                     ps2x::sched::boundHostDebt(scheduled.hostDeadline, std::chrono::steady_clock::now());
+-                scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+-                              hostBase + kVBlankPeriod,
++                scheduleEvent(scheduled.deadlineCycle + nextPeriodCycles,
++                              hostBase + nextHostPeriod,
+                               EeEvent{EeEventType::VBlankStart, 0, 0});
+             }
+             processEvent(scheduled.event);
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+index f0004f3..06d7b99 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -4,6 +4,7 @@
+ #include "runtime/gs/ps2_gs_common.h"
+ #include "runtime/gs/ps2_gs_psmct16.h"
+ #include "runtime/ee_scheduler.h"
++#include "../sched_vblank_profile.h"
+ 
+ namespace ps2_stubs
+ {
+@@ -873,6 +874,9 @@ namespace ps2_stubs
+             g_gparam.omode = static_cast<uint8_t>(omode & 0xFF);
+             g_gparam.ffmode = static_cast<uint8_t>(ffmode & 0x1);
+             writeGsGParamToScratch(runtime);
++            // libgraph passes omode to SetGsCrt; the scheduler takes its VBlank profile from it.
++            ps2x::sched::noteGuestVideoMode(omode, interlace, "sceGsResetGraph",
++                                            runtime ? runtime->eeScheduler().currentVSyncTick() : 0u);
+             uint64_t pmode = makePmode(1, 0, 0, 0, 0, 0x80);
+             uint64_t smode2 = (interlace & 0x1) | ((ffmode & 0x1) << 1);
+             uint64_t dispfb = makeDispFb(0, 10, 0, 0, 0);
+diff --git a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+index 707709a..72db14c 100644
+--- a/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Syscalls/System.cpp
+@@ -1,5 +1,6 @@
+ #include "Common.h"
+ #include "System.h"
++#include "../sched_vblank_profile.h"
+ 
+ namespace ps2_syscalls
+ {
+@@ -24,6 +25,9 @@ namespace ps2_syscalls
+                 gs.pmode |= 0x1ull;
+             }
+         }
++        // Mode codes as in PCSX2's SetGsCrt (0x2 NTSC, 0x3 PAL); the comment above on $a1 predates this candidate.
++        ps2x::sched::noteGuestVideoMode(static_cast<uint32_t>(videoMode), static_cast<uint32_t>(interlaced),
++                                        "SetGsCrt", runtime ? runtime->eeScheduler().currentVSyncTick() : 0u);
+ 
+         RUNTIME_LOG("PS2 GsSetCrt: interlaced=" << interlaced
+                                                 << ", videoMode=" << videoMode
+diff --git a/ps2xRuntime/src/lib/Kernel/sched_vblank_profile.h b/ps2xRuntime/src/lib/Kernel/sched_vblank_profile.h
+new file mode 100644
+index 0000000..1586a29
+--- /dev/null
++++ b/ps2xRuntime/src/lib/Kernel/sched_vblank_profile.h
+@@ -0,0 +1,75 @@
++#pragma once
++// Opt-in VBlank period chosen from the video mode the guest declares.
++// Private to ps2xRuntime (not included by generated code or by public runtime headers).
++//
++// Contract (PCSX2 Counters.cpp / R5900OpcodeImpl.cpp):
++//   - mode codes of SetGsCrt / sceGsResetGraph(omode): 0x0/0x2 NTSC, 0x1/0x3 PAL; anything else is not profiled;
++//   - PAL field rate 50 Hz: 20000 us = 5898240 EE cycles per VBlank (PCSX2 HalfFrame at 294.912 MHz);
++//   - unknown mode (nothing declared yet, or a mode that is not profiled) and NTSC keep the historical 16667 us.
++// Policy:
++//   PS2X_SCHED_VIDEO_PROFILE=auto  follow the declared mode (default: off, historical period for every mode)
++//   PS2X_SCHED_VBLANK_HZ=N         diagnostic override of both clocks (24..120 Hz), wins over the profile
++// Transition: the period is read only when the next VBlankStart is scheduled. The pending VBlankStart/VBlankEnd keep
++// their deadlines (as PCSX2 UpdateVSyncRate keeps the pending counter target), so a change takes effect one VBlank
++// later and exactly one VBlankStart stays pending: none is lost, duplicated or reordered.
++//
++// Checkpoints: the declared mode is guest state and travels in the SCHED section v2, appended after the v1 body:
++//   u8 mode       0 = unknown/not declared, 1 = NTSC, 2 = PAL
++//   u8 crtMode    raw declared code (SetGsCrt $a1 / omode), 0xFF = nothing declared
++//   u8 interlace  0 or 1 as declared, 0xFF = nothing declared
++//   u8 reserved   0
++// Valid encodings (isValidDeclaredVideoMode): crtMode 0xFF <=> mode 0 and interlace 0xFF; otherwise
++// mode == classifyCrtMode(crtMode) and interlace <= 1. A SCHED v1 section restores the mode as unknown.
++
++#include <chrono>
++#include <cstdint>
++
++namespace ps2x::sched
++{
++    enum class GuestVideoMode : uint8_t
++    {
++        Unknown = 0,
++        Ntsc = 1,
++        Pal = 2,
++    };
++
++    struct VBlankPeriod
++    {
++        uint64_t cycles = 0;
++        std::chrono::microseconds host{0};
++    };
++
++    struct VBlankPolicy
++    {
++        bool autoProfile = false;
++        uint32_t forcedHz = 0; // 0 = no override
++    };
++
++    struct DeclaredVideoMode
++    {
++        GuestVideoMode mode = GuestVideoMode::Unknown;
++        uint8_t crtMode = 0xFFu;
++        uint8_t interlace = 0xFFu;
++    };
++
++    GuestVideoMode classifyCrtMode(uint32_t crtMode);
++    const char *videoModeName(GuestVideoMode mode);
++
++    // Called by the GS HLE (sceGsResetGraph mode 0) and the SetGsCrt syscall. Thread-safe.
++    void noteGuestVideoMode(uint32_t crtMode, uint32_t interlace, const char *source, uint64_t vsyncTick);
++    GuestVideoMode guestVideoMode();
++    DeclaredVideoMode declaredVideoMode();
++    DeclaredVideoMode undeclaredVideoMode();
++    bool isValidDeclaredVideoMode(const DeclaredVideoMode &mode);
++    // Checkpoint restore: replaces the declared mode (rejects an invalid encoding without changing anything).
++    bool restoreDeclaredVideoMode(const DeclaredVideoMode &mode, const char *source);
++
++    // Period the next VBlankStart will use under the current policy and declared mode.
++    VBlankPeriod currentVBlankPeriod();
++    VBlankPeriod historicalVBlankPeriod();
++    VBlankPolicy vblankPolicy();
++
++    // Test hooks: replace the environment policy and forget the declared mode.
++    void setVBlankPolicyForTest(const VBlankPolicy &policy);
++    void resetGuestVideoModeForTest();
++}
+diff --git a/ps2xRuntime/src/lib/checkpoint/checkpoint_io.cpp b/ps2xRuntime/src/lib/checkpoint/checkpoint_io.cpp
+index 8b90e78..62a3a8f 100644
+--- a/ps2xRuntime/src/lib/checkpoint/checkpoint_io.cpp
++++ b/ps2xRuntime/src/lib/checkpoint/checkpoint_io.cpp
+@@ -296,7 +296,16 @@ namespace ps2x::checkpoint
+             return CheckpointError::failure("game identity mismatch");
+         if (std::memcmp(header.elfSha256, expected.elfSha256, 32) != 0)
+             return CheckpointError::failure("ELF identity mismatch");
+-        if (std::memcmp(header.checkpointCompatId, expected.checkpointCompatId, 32) != 0)
++        // Exactly two identities are accepted (SCHED_PAL_003): the expected one, or -- only when the process runs the
++        // current contract -- the legacy identity whose contract differs from it only in SCHED v1. Each identity must
++        // come with exactly its own section versions (checked below).
++        const std::array<SectionContract, 12> *contract = nullptr;
++        if (std::memcmp(header.checkpointCompatId, expected.checkpointCompatId, 32) == 0)
++            contract = &kRequiredSectionContracts;
++        else if (std::memcmp(expected.checkpointCompatId, kCheckpointCompatId.data(), 32) == 0 &&
++                 std::memcmp(header.checkpointCompatId, kCheckpointCompatIdSchedV1.data(), 32) == 0)
++            contract = &kLegacySchedV1SectionContracts;
++        else
+             return CheckpointError::failure("checkpoint runtime ABI mismatch");
+         if (std::memcmp(header.executableBuildId, expected.executableBuildId, 32) != 0)
+             std::fprintf(stderr, "[CKPT:LOAD] executable build differs, checkpoint ABI compatible\n");
+@@ -331,7 +340,7 @@ namespace ps2x::checkpoint
+         // file missing any of them (e.g. the DEVSTATE_003B 5-section
+         // artifact) is rejected explicitly here, before any payload is even
+         // checksum-verified -- never partially restored.
+-        for (const SectionContract &required : kRequiredSectionContracts)
++        for (const SectionContract &required : *contract)
+         {
+             bool found = false;
+             for (const SectionEntry &e : table)
+@@ -352,6 +361,25 @@ namespace ps2x::checkpoint
+             }
+         }
+ 
++        // SCHED_PAL_003: each contract section appears exactly once and with the contract version, so a reader can
++        // never pick a payload of another version (e.g. a SCHED v1 entry next to the required v2 one).
++        for (const SectionContract &required : *contract)
++        {
++            uint32_t count = 0;
++            for (const SectionEntry &e : table)
++            {
++                if (static_cast<SectionId>(e.id) != required.id)
++                    continue;
++                ++count;
++                if (e.version != required.version)
++                    return CheckpointError::failure("section version not in the checkpoint contract: id=" +
++                                                    std::to_string(e.id) + " version=" + std::to_string(e.version));
++            }
++            if (count != 1u)
++                return CheckpointError::failure("duplicate section: id=" +
++                                                std::to_string(static_cast<uint32_t>(required.id)));
++        }
++
+         // Validate EVERY payload checksum before reporting success -- no
+         // caller may mutate state based on a file that fails any checksum.
+         std::vector<uint8_t> payload;
+@@ -381,6 +409,8 @@ namespace ps2x::checkpoint
+             info.flags = e.flags;
+             out.sections.push_back(info);
+         }
++        if (contract == &kLegacySchedV1SectionContracts)
++            std::fprintf(stderr, "[CKPT:LOAD] legacy checkpoint identity (SCHED v1): accepted, video mode restored as unknown\n");
+         out.stage = CheckpointLoadStage::Parsed;
+         return CheckpointError::success();
+     }
+diff --git a/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp b/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
+index 90abf2b..64fc4ac 100644
+--- a/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
++++ b/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "ps2_runtime.h"
+ #include "runtime/ee_scheduler.h"
++#include "../Kernel/sched_vblank_profile.h"
+ #include "runtime/ps2_memory.h"
+ #include "runtime/ps2_vu1.h"
+ #include "runtime/gs/gs_frontend.h"
+@@ -800,6 +801,17 @@ namespace ps2x::checkpoint
+         return CheckpointError::success();
+     }
+ 
++    namespace
++    {
++        uint32_t sectionVersion(const ParsedCheckpoint &pc, SectionId id)
++        {
++            for (const SectionInfo &s : pc.sections)
++                if (s.id == id)
++                    return s.version;
++            return 0u;
++        }
++    }
++
+     // --- SCHED / GS sections (DEVSTATE_003B) --------------------------------
+     CheckpointError CheckpointManager::serializeSched(PS2Runtime &runtime,
+                                                       std::vector<uint8_t> &out)
+@@ -808,6 +820,16 @@ namespace ps2x::checkpoint
+         std::string err;
+         if (!runtime.eeScheduler().serializeCheckpointState(w, err))
+             return CheckpointError::failure("SCHED serialize: " + err);
++        // SCHED v2: declared guest video mode after the v1 body (encoding in sched_vblank_profile.h).
++        {
++            const ps2x::sched::DeclaredVideoMode mode = ps2x::sched::declaredVideoMode();
++            if (!ps2x::sched::isValidDeclaredVideoMode(mode))
++                return CheckpointError::failure("SCHED serialize: invalid declared video mode");
++            w.u8(static_cast<uint8_t>(mode.mode));
++            w.u8(mode.crtMode);
++            w.u8(mode.interlace);
++            w.u8(0u);
++        }
+         // Coherence gate: scheduler vsyncTick is authoritative and must match
+         // the GS privileged register mirror at the boundary (design PARTE 2).
+         const uint64_t gsTick =
+@@ -825,12 +847,41 @@ namespace ps2x::checkpoint
+     CheckpointError CheckpointManager::deserializeSched(PS2Runtime &runtime,
+                                                         const std::vector<uint8_t> &payload)
+     {
+-        ByteReader r(payload.data(), payload.size());
++        return deserializeSchedVersion(runtime, payload, kSchedSectionVersion);
++    }
++
++    CheckpointError CheckpointManager::deserializeSchedVersion(PS2Runtime &runtime,
++                                                               const std::vector<uint8_t> &payload,
++                                                               uint32_t version)
++    {
++        if (version != kSchedSectionVersion && version != kSchedSectionVersionV1)
++            return CheckpointError::failure("SCHED: unsupported section version " + std::to_string(version));
++        // v2: the video-mode block is validated BEFORE any scheduler state is touched.
++        ps2x::sched::DeclaredVideoMode mode = ps2x::sched::undeclaredVideoMode();
++        size_t bodySize = payload.size();
++        if (version == kSchedSectionVersion)
++        {
++            if (payload.size() < 4u)
++                return CheckpointError::failure("SCHED: truncated video mode");
++            bodySize = payload.size() - 4u;
++            const uint8_t *b = payload.data() + bodySize;
++            if (b[0] > static_cast<uint8_t>(ps2x::sched::GuestVideoMode::Pal) || b[3] != 0u)
++                return CheckpointError::failure("SCHED: invalid video mode block");
++            mode = ps2x::sched::DeclaredVideoMode{static_cast<ps2x::sched::GuestVideoMode>(b[0]), b[1], b[2]};
++            if (!ps2x::sched::isValidDeclaredVideoMode(mode))
++                return CheckpointError::failure("SCHED: inconsistent video mode block");
++        }
++        ByteReader r(payload.data(), bodySize);
+         std::string err;
+         if (!runtime.eeScheduler().deserializeCheckpointState(r, err))
+             return CheckpointError::failure("SCHED deserialize: " + err);
+         if (!r.atEnd())
+             return CheckpointError::failure("SCHED: trailing bytes");
++        // Restored before the guest resumes: the pending VBlankStart keeps its saved deadline and the restored mode
++        // applies when the next one is scheduled. SCHED v1 carries no mode: unknown (historical period under auto).
++        if (!ps2x::sched::restoreDeclaredVideoMode(mode, version == kSchedSectionVersion ? "checkpoint SCHED v2"
++                                                                                           : "checkpoint SCHED v1"))
++            return CheckpointError::failure("SCHED: video mode restore failed");
+         // Restore the authoritative vsyncTick into the GS privileged mirror
+         // (MMIO already wrote it; this re-asserts coherence from the
+         // authoritative source).
+@@ -1260,7 +1311,7 @@ namespace ps2x::checkpoint
+         err = CheckpointFileReader::readSectionPayload(outParsed, SectionId::Sched, payload);
+         if (!err.ok)
+             return err;
+-        err = deserializeSched(runtime, payload);
++        err = deserializeSchedVersion(runtime, payload, sectionVersion(outParsed, SectionId::Sched));
+         if (!err.ok)
+             return err;
+         outParsed.stage = CheckpointLoadStage::SchedGsRestored;
+@@ -1300,7 +1351,14 @@ namespace ps2x::checkpoint
+         if (!(err = restoreSection(SectionId::Mmio, &deserializeMmio)).ok) return err;
+         if (!(err = restoreSection(SectionId::Core, &deserializeCore)).ok) return err;
+         if (!(err = restoreSection(SectionId::Gs, &deserializeGs)).ok) return err;
+-        if (!(err = restoreSection(SectionId::Sched, &deserializeSched)).ok) return err;
++        if (!(err = [&]() -> CheckpointError
++              {
++                  std::vector<uint8_t> payload;
++                  CheckpointError e = CheckpointFileReader::readSectionPayload(outParsed, SectionId::Sched, payload);
++                  if (!e.ok)
++                      return e;
++                  return deserializeSchedVersion(runtime, payload, sectionVersion(outParsed, SectionId::Sched));
++              }()).ok) return err;
+         outParsed.stage = CheckpointLoadStage::CoreMemMmioRestored;
+ 
+         // Steps 7-13: IOP -> SIF_RPC -> CD -> MC -> AUDIO -> PAD -> MPEG.
+diff --git a/ps2xTest/CMakeLists.txt b/ps2xTest/CMakeLists.txt
+index 42f91f1..a8a1d4e 100644
+--- a/ps2xTest/CMakeLists.txt
++++ b/ps2xTest/CMakeLists.txt
+@@ -66,6 +66,8 @@ add_library(ps2_test_lib STATIC
+     src/audio_pss_tests.cpp
+     src/pss_sif_libsd_tests.cpp
+     src/sched_host_debt_tests.cpp
++    src/sched_vblank_tests.cpp
++    src/sched_checkpoint_tests.cpp
+ )
+ 
+ target_include_directories(ps2_test_lib PRIVATE
+diff --git a/ps2xTest/src/main.cpp b/ps2xTest/src/main.cpp
+index ebd1960..df665af 100644
+--- a/ps2xTest/src/main.cpp
++++ b/ps2xTest/src/main.cpp
+@@ -25,6 +25,8 @@ void register_audio_xag_checkpoint_tests();
+ void register_audio_pss_tests();
+ void register_pss_sif_libsd_tests();
+ void register_sched_host_debt_tests();
++void register_sched_vblank_tests();
++void register_sched_checkpoint_tests();
+ void reset_ps2_test_function_table();
+ 
+ int main()
+@@ -54,6 +56,8 @@ int main()
+     register_audio_pss_tests();
+     register_pss_sif_libsd_tests();
+     register_sched_host_debt_tests();
++    register_sched_vblank_tests();
++    register_sched_checkpoint_tests();
+     int res = MiniTest::Run();
+     std::cout.flush();
+     std::cerr.flush();
+diff --git a/ps2xTest/src/sched_checkpoint_tests.cpp b/ps2xTest/src/sched_checkpoint_tests.cpp
+new file mode 100644
+index 0000000..51ed4d4
+--- /dev/null
++++ b/ps2xTest/src/sched_checkpoint_tests.cpp
+@@ -0,0 +1,425 @@
++// SCHED section v2 (declared guest video mode) and the legacy SCHED v1 identity.
++//   - codec: exact v2 round trip, PAL/NTSC/unknown, v1 payload, strict rejection of malformed blocks;
++//   - restore: a guest VBlank loop resumed from a deserialized SCHED keeps the saved pending VBlank and then uses the
++//     period of the restored mode under the policy (auto, forced 50 Hz, off);
++//   - file level: CheckpointFileReader accepts exactly the current identity with SCHED v2 and the legacy identity
++//     with SCHED v1; any other identity, mix of identity and version, format version, header or payload CRC fails.
++#include "MiniTest.h"
++#include "ps2_runtime.h"
++#include "runtime/ee_scheduler.h"
++#include "runtime/checkpoint/checkpoint.h"
++#include "runtime/checkpoint/checkpoint_format.h"
++#include "Kernel/sched_vblank_profile.h"
++
++#include <cstdint>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <functional>
++#include <string>
++#include <vector>
++
++using namespace ps2x::checkpoint;
++using ps2x::sched::DeclaredVideoMode;
++using ps2x::sched::GuestVideoMode;
++
++namespace
++{
++    constexpr uint32_t kLoopWaitPc = 0x00162000u;
++    constexpr uint32_t kLoopResumePc = 0x00162010u;
++    constexpr uint64_t kP60 = 4915299u;
++    constexpr uint64_t kP50 = 5898240u;
++
++    struct TestEnv
++    {
++        std::vector<uint8_t> rdram;
++        PS2Runtime runtime;
++        TestEnv() : rdram(PS2_RAM_SIZE, 0u)
++        {
++            runtime.memory().initialize();
++        }
++        void reset()
++        {
++            R5900Context mainContext{};
++            mainContext.pc = kLoopWaitPc;
++            runtime.eeScheduler().reset(rdram.data(), mainContext);
++        }
++    };
++
++    std::vector<std::pair<uint64_t, uint64_t>> g_samples; // (tick, pending VBlankStart cycle)
++    uint32_t g_loops = 0;
++
++    uint64_t pendingVBlankStart(EeScheduler &scheduler, uint32_t *count = nullptr)
++    {
++        uint64_t cycle = 0;
++        uint32_t n = 0;
++        for (const EeScheduler::CheckpointDeadlineView &v : scheduler.checkpointDeadlineViews())
++            if (v.eventType == static_cast<uint8_t>(EeEventType::VBlankStart))
++            {
++                cycle = v.deadlineCycle;
++                ++n;
++            }
++        if (count)
++            *count = n;
++        return cycle;
++    }
++
++    void loopWait(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        EeScheduler &scheduler = runtime->eeScheduler();
++        ctx->pc = kLoopResumePc;
++        scheduler.waitVSync(scheduler.currentVSyncTick());
++    }
++
++    void loopResume(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        EeScheduler &scheduler = runtime->eeScheduler();
++        g_samples.emplace_back(scheduler.currentVSyncTick(), pendingVBlankStart(scheduler));
++        if (g_samples.size() >= g_loops)
++        {
++            ctx->pc = 0u;
++            runtime->requestStop();
++            return;
++        }
++        ctx->pc = kLoopWaitPc;
++    }
++
++    void setPolicy(bool autoProfile, uint32_t forcedHz)
++    {
++        ps2x::sched::setVBlankPolicyForTest({autoProfile, forcedHz});
++    }
++
++    void cleanup()
++    {
++        ps2x::sched::setVBlankPolicyForTest({false, 0u});
++        ps2x::sched::resetGuestVideoModeForTest();
++    }
++
++    // SCHED payload of a fresh scheduler (never run): pending VBlankStart at kP60, the declared mode set by `declare`.
++    std::vector<uint8_t> savedSched(TestCase &t, const std::function<void()> &declare)
++    {
++        cleanup();
++        TestEnv env;
++        env.reset();
++        if (declare)
++            declare();
++        std::vector<uint8_t> payload;
++        const CheckpointError err = CheckpointManager::serializeSched(env.runtime, payload);
++        t.IsTrue(err.ok, "serializeSched should succeed: " + err.message);
++        t.Equals(pendingVBlankStart(env.runtime.eeScheduler()), kP60, "saved pending VBlankStart");
++        return payload;
++    }
++
++    // Restores `payload` as SCHED `version` into a fresh runtime and runs `loops` VBlank waits.
++    CheckpointError restoreAndRun(const std::vector<uint8_t> &payload, uint32_t version, uint32_t loops)
++    {
++        g_samples.clear();
++        g_loops = loops;
++        TestEnv env;
++        env.runtime.registerFunction(kLoopWaitPc, loopWait);
++        env.runtime.registerFunction(kLoopResumePc, loopResume);
++        env.reset();
++        const CheckpointError err = CheckpointManager::deserializeSchedVersion(env.runtime, payload, version);
++        if (!err.ok)
++            return err;
++        env.runtime.eeScheduler().run();
++        return err;
++    }
++
++    void expectIntervals(TestCase &t, uint64_t firstPeriod, uint64_t period, const std::string &what)
++    {
++        t.IsTrue(!g_samples.empty(), what + ": the restored loop should resume");
++        if (g_samples.empty())
++            return;
++        t.Equals(g_samples[0].first, 1ull, what + ": first resume is tick 1 (the saved pending VBlank)");
++        t.Equals(g_samples[0].second, kP60 + firstPeriod,
++                 what + ": the saved VBlank fired at its cycle and the next one uses the restored period");
++        for (size_t i = 1; i < g_samples.size(); ++i)
++        {
++            t.Equals(g_samples[i].first, g_samples[i - 1].first + 1u, what + ": consecutive ticks");
++            t.Equals(g_samples[i].second - g_samples[i - 1].second, period, what + ": period");
++        }
++    }
++
++    bool sameMode(const DeclaredVideoMode &a, const DeclaredVideoMode &b)
++    {
++        return a.mode == b.mode && a.crtMode == b.crtMode && a.interlace == b.interlace;
++    }
++
++    // --- file level -------------------------------------------------------------------------------------------
++    CheckpointIdentity testIdentity(const std::array<uint8_t, 32> &compat)
++    {
++        CheckpointIdentity id;
++        id.gameId = "SCHEDTEST";
++        for (size_t i = 0; i < 32; ++i)
++            id.elfSha256[i] = static_cast<uint8_t>(i);
++        std::memcpy(id.checkpointCompatId, compat.data(), 32);
++        return id;
++    }
++
++    std::filesystem::path tempFile(const std::string &name)
++    {
++        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "ps2x_sched_ckpt_tests";
++        std::filesystem::create_directories(dir);
++        return dir / name;
++    }
++
++    // Writes a checkpoint with every contract section (dummy payloads) using `compat` and the given SCHED version.
++    std::filesystem::path writeFile(const std::string &name, const std::array<uint8_t, 32> &compat,
++                                    uint32_t schedVersion, bool extraSchedV1 = false)
++    {
++        CheckpointFileWriter writer(testIdentity(compat));
++        for (const SectionContract &c : kRequiredSectionContracts)
++        {
++            const uint32_t version = c.id == SectionId::Sched ? schedVersion : c.version;
++            writer.addSection(c.id, version, kSectionFlagRequired,
++                              std::vector<uint8_t>(8u, static_cast<uint8_t>(c.id)));
++        }
++        if (extraSchedV1)
++            writer.addSection(SectionId::Sched, kSchedSectionVersionV1, kSectionFlagRequired,
++                              std::vector<uint8_t>(8u, 0x44u));
++        const std::filesystem::path path = tempFile(name);
++        std::filesystem::remove(path);
++        writer.commit(path, 0u);
++        return path;
++    }
++
++    CheckpointError parse(const std::filesystem::path &path)
++    {
++        ParsedCheckpoint pc;
++        return CheckpointFileReader::parseAndValidate(path, testIdentity(kCheckpointCompatId), pc);
++    }
++
++    void patchByte(const std::filesystem::path &path, std::streamoff offset, uint8_t xorMask)
++    {
++        std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
++        f.seekg(offset);
++        char c = 0;
++        f.read(&c, 1);
++        c = static_cast<char>(static_cast<uint8_t>(c) ^ xorMask);
++        f.seekp(offset);
++        f.write(&c, 1);
++    }
++}
++
++void register_sched_checkpoint_tests()
++{
++    MiniTest::Case("SchedCheckpointV2", [](TestCase &tc)
++    {
++        tc.Run("v2 round trip is byte exact and carries PAL, NTSC and unknown", [](TestCase &t)
++        {
++            const std::vector<std::pair<std::string, std::function<void()>>> cases = {
++                {"PAL", [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", 0u); }},
++                {"NTSC", [] { ps2x::sched::noteGuestVideoMode(0x2u, 1u, "test", 0u); }},
++                {"unknown", nullptr},
++                {"declared VESA (not profiled)", [] { ps2x::sched::noteGuestVideoMode(0x1Au, 0u, "test", 0u); }}};
++            for (const auto &c : cases)
++            {
++                const std::vector<uint8_t> a = savedSched(t, c.second);
++                const DeclaredVideoMode saved = ps2x::sched::declaredVideoMode();
++                t.IsTrue(a.size() >= 4u && a[a.size() - 1u] == 0u, c.first + ": v2 block present");
++                ps2x::sched::resetGuestVideoModeForTest();
++                TestEnv env;
++                env.reset();
++                const CheckpointError err = CheckpointManager::deserializeSchedVersion(env.runtime, a, 2u);
++                t.IsTrue(err.ok, c.first + ": v2 load: " + err.message);
++                t.IsTrue(sameMode(ps2x::sched::declaredVideoMode(), saved), c.first + ": declared mode restored");
++                t.Equals(pendingVBlankStart(env.runtime.eeScheduler()), kP60, c.first + ": pending VBlank kept");
++                std::vector<uint8_t> b;
++                t.IsTrue(CheckpointManager::serializeSched(env.runtime, b).ok, c.first + ": re-serialize");
++                t.IsTrue(a == b, c.first + ": byte-exact round trip");
++            }
++            const std::vector<uint8_t> pal = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            t.Equals(static_cast<uint32_t>(pal[pal.size() - 4u]), 2u, "PAL encodes mode 2");
++            t.Equals(static_cast<uint32_t>(pal[pal.size() - 3u]), 3u, "PAL keeps crt 0x3");
++            t.Equals(static_cast<uint32_t>(pal[pal.size() - 2u]), 1u, "PAL keeps interlace 1");
++            const std::vector<uint8_t> unk = savedSched(t, nullptr);
++            t.Equals(static_cast<uint32_t>(unk[unk.size() - 4u]), 0u, "unknown encodes mode 0");
++            t.Equals(static_cast<uint32_t>(unk[unk.size() - 3u]), 0xFFu, "unknown encodes crt 0xFF");
++            cleanup();
++        });
++
++        tc.Run("PAL changed to NTSC before saving restores NTSC", [](TestCase &t)
++        {
++            const std::vector<uint8_t> p = savedSched(t, []
++                                                      {
++                                                          ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u);
++                                                          ps2x::sched::noteGuestVideoMode(0x2u, 0u, "t", 5u);
++                                                      });
++            ps2x::sched::resetGuestVideoModeForTest();
++            TestEnv env;
++            env.reset();
++            t.IsTrue(CheckpointManager::deserializeSchedVersion(env.runtime, p, 2u).ok, "load");
++            t.IsTrue(ps2x::sched::guestVideoMode() == GuestVideoMode::Ntsc, "NTSC restored");
++            t.Equals(static_cast<uint32_t>(ps2x::sched::declaredVideoMode().interlace), 0u, "interlace restored");
++            cleanup();
++        });
++
++        tc.Run("v1 payload loads as unknown and keeps the pending VBlank", [](TestCase &t)
++        {
++            std::vector<uint8_t> v1 = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            v1.resize(v1.size() - 4u);
++            // the process had PAL declared: a v1 load must not keep or invent it
++            TestEnv env;
++            env.reset();
++            const CheckpointError err = CheckpointManager::deserializeSchedVersion(env.runtime, v1, 1u);
++            t.IsTrue(err.ok, "v1 load: " + err.message);
++            t.IsTrue(ps2x::sched::guestVideoMode() == GuestVideoMode::Unknown, "v1 restores the mode as unknown");
++            t.IsTrue(sameMode(ps2x::sched::declaredVideoMode(), ps2x::sched::undeclaredVideoMode()),
++                     "v1 restores 'nothing declared'");
++            t.Equals(pendingVBlankStart(env.runtime.eeScheduler()), kP60, "pending VBlank kept");
++            cleanup();
++        });
++
++        tc.Run("malformed SCHED payloads are rejected", [](TestCase &t)
++        {
++            const std::vector<uint8_t> pal = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            const auto rejects = [&](std::vector<uint8_t> p, uint32_t version, const std::string &what)
++            {
++                TestEnv env;
++                env.reset();
++                const CheckpointError err = CheckpointManager::deserializeSchedVersion(env.runtime, p, version);
++                t.IsTrue(!err.ok, what + " should be rejected");
++            };
++            std::vector<uint8_t> p = pal;
++            p.pop_back();
++            rejects(p, 2u, "v2 truncated by one byte");
++            p = pal;
++            p.push_back(0u);
++            rejects(p, 2u, "v2 with a trailing byte");
++            p = pal;
++            p.resize(p.size() - 4u);
++            rejects(p, 2u, "v1 body read as v2");
++            rejects(pal, 1u, "v2 payload read as v1 (trailing bytes)");
++            rejects(pal, 3u, "unknown SCHED version");
++            p = pal;
++            p[p.size() - 4u] = 3u;
++            rejects(p, 2u, "mode 3");
++            p = pal;
++            p[p.size() - 1u] = 1u;
++            rejects(p, 2u, "reserved byte not zero");
++            p = pal;
++            p[p.size() - 4u] = 1u; // NTSC with crt 0x3
++            rejects(p, 2u, "mode inconsistent with crt");
++            p = pal;
++            p[p.size() - 2u] = 2u;
++            rejects(p, 2u, "interlace 2");
++            p = pal;
++            p[p.size() - 3u] = 0xFFu; // crt 'none' with mode PAL
++            rejects(p, 2u, "PAL without a declared crt");
++            cleanup();
++        });
++
++        tc.Run("restored v2 PAL + auto: saved VBlank at its cycle, then 50 Hz", [](TestCase &t)
++        {
++            const std::vector<uint8_t> p = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            ps2x::sched::resetGuestVideoModeForTest();
++            setPolicy(true, 0u);
++            t.IsTrue(restoreAndRun(p, 2u, 5u).ok, "load");
++            expectIntervals(t, kP50, kP50, "v2 PAL auto");
++            cleanup();
++        });
++
++        tc.Run("restored v2 PAL without auto: historical period", [](TestCase &t)
++        {
++            const std::vector<uint8_t> p = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            setPolicy(false, 0u);
++            t.IsTrue(restoreAndRun(p, 2u, 4u).ok, "load");
++            expectIntervals(t, kP60, kP60, "v2 PAL off");
++            cleanup();
++        });
++
++        tc.Run("restored v2 NTSC + auto: historical period", [](TestCase &t)
++        {
++            const std::vector<uint8_t> p = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x2u, 1u, "t", 0u); });
++            setPolicy(true, 0u);
++            t.IsTrue(restoreAndRun(p, 2u, 4u).ok, "load");
++            expectIntervals(t, kP60, kP60, "v2 NTSC auto");
++            cleanup();
++        });
++
++        tc.Run("restored v1 + auto: unknown, historical period; v1 + forced 50 Hz: 50 Hz", [](TestCase &t)
++        {
++            std::vector<uint8_t> v1 = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            v1.resize(v1.size() - 4u);
++            setPolicy(true, 0u);
++            t.IsTrue(restoreAndRun(v1, 1u, 4u).ok, "v1 auto load");
++            expectIntervals(t, kP60, kP60, "v1 auto");
++            setPolicy(true, 50u);
++            t.IsTrue(restoreAndRun(v1, 1u, 4u).ok, "v1 forced load");
++            expectIntervals(t, kP50, kP50, "v1 forced 50 Hz");
++            cleanup();
++        });
++
++        tc.Run("forced rate wins over a restored v2 PAL", [](TestCase &t)
++        {
++            const std::vector<uint8_t> p = savedSched(t, [] { ps2x::sched::noteGuestVideoMode(0x3u, 1u, "t", 0u); });
++            setPolicy(true, 60u);
++            t.IsTrue(restoreAndRun(p, 2u, 4u).ok, "load");
++            expectIntervals(t, kP60, kP60, "v2 PAL forced 60 Hz");
++            cleanup();
++        });
++
++        tc.Run("legacy identity is the measured one and differs from the current only in SCHED", [](TestCase &t)
++        {
++            t.IsTrue(sameCompatId(kCheckpointCompatIdSchedV1, kObservedSchedV1CompatId), "measured legacy identity");
++            t.IsTrue(!sameCompatId(kCheckpointCompatIdSchedV1, kCheckpointCompatId), "legacy != current");
++            t.IsTrue(legacyContractDiffersOnlyInSched(), "legacy contract = current with SCHED v1");
++            t.Equals(kSchedSectionVersion, 2u, "SCHED written as v2");
++        });
++
++        tc.Run("file reader accepts exactly current+v2 and legacy+v1", [](TestCase &t)
++        {
++            t.IsTrue(parse(writeFile("cur_v2.dmck", kCheckpointCompatId, 2u)).ok, "current identity + SCHED v2");
++            t.IsTrue(parse(writeFile("leg_v1.dmck", kCheckpointCompatIdSchedV1, 1u)).ok, "legacy identity + SCHED v1");
++            t.IsTrue(!parse(writeFile("cur_v1.dmck", kCheckpointCompatId, 1u)).ok, "current identity + SCHED v1");
++            t.IsTrue(!parse(writeFile("leg_v2.dmck", kCheckpointCompatIdSchedV1, 2u)).ok, "legacy identity + SCHED v2");
++            t.IsTrue(!parse(writeFile("cur_v3.dmck", kCheckpointCompatId, 3u)).ok, "SCHED v3");
++            t.IsTrue(!parse(writeFile("cur_dup.dmck", kCheckpointCompatId, 2u, true)).ok,
++                     "an extra SCHED v1 entry next to v2");
++            t.IsTrue(!parse(writeFile("leg_dup.dmck", kCheckpointCompatIdSchedV1, 1u, true)).ok,
++                     "a duplicate SCHED v1 entry");
++            std::array<uint8_t, 32> arbitrary = kCheckpointCompatId;
++            arbitrary[31] ^= 0x01u;
++            t.IsTrue(!parse(writeFile("arb.dmck", arbitrary, 2u)).ok, "arbitrary identity");
++            const auto abi1 = calculateCheckpointCompatId(1u, kFormatVersion, kLegacySchedV1SectionContracts);
++            t.IsTrue(!parse(writeFile("abi1.dmck", abi1, 1u)).ok, "ABI 1 identity");
++            const auto iop1 = calculateCheckpointCompatId(
++                kCheckpointRuntimeAbiVersion, kFormatVersion,
++                withSectionVersion(kLegacySchedV1SectionContracts, SectionId::Iop, 1u));
++            t.IsTrue(!parse(writeFile("iop1.dmck", iop1, 1u)).ok, "legacy-like identity with another section change");
++            // the legacy identity is only accepted by a process that runs the current contract
++            ParsedCheckpoint pc;
++            CheckpointIdentity other = testIdentity(kCheckpointCompatId);
++            other.checkpointCompatId[0] ^= 0x80u;
++            t.IsTrue(!CheckpointFileReader::parseAndValidate(writeFile("leg_v1b.dmck", kCheckpointCompatIdSchedV1, 1u),
++                                                             other, pc).ok,
++                     "legacy identity with a different expected contract");
++            CheckpointIdentity wrongGame = testIdentity(kCheckpointCompatId);
++            wrongGame.gameId = "OTHER";
++            t.IsTrue(!CheckpointFileReader::parseAndValidate(writeFile("leg_v1c.dmck", kCheckpointCompatIdSchedV1, 1u),
++                                                             wrongGame, pc).ok,
++                     "legacy identity with another game");
++        });
++
++        tc.Run("file reader rejects format version, header CRC and payload CRC damage", [](TestCase &t)
++        {
++            for (const bool legacy : {false, true})
++            {
++                const auto &compat = legacy ? kCheckpointCompatIdSchedV1 : kCheckpointCompatId;
++                const uint32_t v = legacy ? 1u : 2u;
++                const std::string tag = legacy ? "legacy" : "current";
++                auto p = writeFile(tag + "_fmt.dmck", compat, v);
++                patchByte(p, 4, 0x01u); // formatVersion
++                t.IsTrue(!parse(p).ok, tag + ": format version");
++                p = writeFile(tag + "_hdr.dmck", compat, v);
++                patchByte(p, 16, 0x01u); // gameId byte: header CRC no longer matches
++                t.IsTrue(!parse(p).ok, tag + ": header CRC");
++                p = writeFile(tag + "_crc.dmck", compat, v);
++                const auto size = std::filesystem::file_size(p);
++                patchByte(p, static_cast<std::streamoff>(size - 1u), 0x01u); // last payload byte
++                t.IsTrue(!parse(p).ok, tag + ": payload CRC");
++            }
++        });
++    });
++}
+diff --git a/ps2xTest/src/sched_vblank_tests.cpp b/ps2xTest/src/sched_vblank_tests.cpp
+new file mode 100644
+index 0000000..ab8b270
+--- /dev/null
++++ b/ps2xTest/src/sched_vblank_tests.cpp
+@@ -0,0 +1,203 @@
++// VBlank period profile (PS2X_SCHED_VIDEO_PROFILE / PS2X_SCHED_VBLANK_HZ): mode table, periods and transitions.
++// A guest loop waits for VBlank after VBlank and records, at each resume, the current tick and the EE-cycle deadline of
++// the single pending VBlankStart. The differences between consecutive deadlines are the periods actually used.
++#include "MiniTest.h"
++#include "ps2_runtime.h"
++#include "runtime/ee_scheduler.h"
++#include "Kernel/sched_vblank_profile.h"
++
++#include <chrono>
++#include <cstdint>
++#include <functional>
++#include <thread>
++#include <vector>
++
++namespace
++{
++    constexpr uint32_t kLoopWaitPc = 0x00161000u;
++    constexpr uint32_t kLoopResumePc = 0x00161010u;
++    constexpr uint64_t kP60 = 4915299u; // microsecondsToEeCycles(16667)
++    constexpr uint64_t kP50 = 5898240u; // microsecondsToEeCycles(20000)
++
++    struct TestEnv
++    {
++        std::vector<uint8_t> rdram;
++        PS2Runtime runtime;
++        TestEnv() : rdram(PS2_RAM_SIZE, 0u) {}
++    };
++
++    struct Sample
++    {
++        uint64_t tick = 0;
++        uint64_t pendingVBlankStart = 0; // EE-cycle deadline of the pending VBlankStart
++        uint32_t pendingVBlankStarts = 0;
++        int64_t hostDelayNanos = 0;      // host delay of that deadline seen at the resume
++        std::chrono::steady_clock::time_point resumedAt{};
++    };
++
++    std::vector<Sample> g_samples;
++    uint32_t g_loops = 0;
++    std::function<void(PS2Runtime &, uint64_t)> g_onResume;
++
++    void loopWait(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        EeScheduler &scheduler = runtime->eeScheduler();
++        ctx->pc = kLoopResumePc;
++        scheduler.waitVSync(scheduler.currentVSyncTick());
++    }
++
++    void loopResume(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
++    {
++        EeScheduler &scheduler = runtime->eeScheduler();
++        Sample s;
++        s.resumedAt = std::chrono::steady_clock::now();
++        s.tick = scheduler.currentVSyncTick();
++        for (const EeScheduler::CheckpointDeadlineView &v : scheduler.checkpointDeadlineViews())
++        {
++            if (v.eventType == static_cast<uint8_t>(EeEventType::VBlankStart))
++            {
++                ++s.pendingVBlankStarts;
++                s.pendingVBlankStart = v.deadlineCycle;
++                s.hostDelayNanos = v.hostDelayNanos;
++            }
++        }
++        g_samples.push_back(s);
++        if (g_onResume)
++            g_onResume(*runtime, s.tick);
++        if (g_samples.size() >= g_loops)
++        {
++            ctx->pc = 0u;
++            runtime->requestStop();
++            return;
++        }
++        ctx->pc = kLoopWaitPc;
++    }
++
++    // Runs `loops` VBlank waits on a fresh runtime and returns the samples.
++    std::vector<Sample> runLoop(uint32_t loops, std::function<void(PS2Runtime &, uint64_t)> onResume)
++    {
++        g_samples.clear();
++        g_loops = loops;
++        g_onResume = std::move(onResume);
++        TestEnv env;
++        env.runtime.memory().initialize();
++        env.runtime.registerFunction(kLoopWaitPc, loopWait);
++        env.runtime.registerFunction(kLoopResumePc, loopResume);
++        R5900Context mainContext{};
++        mainContext.pc = kLoopWaitPc;
++        env.runtime.eeScheduler().reset(env.rdram.data(), mainContext);
++        env.runtime.eeScheduler().run();
++        g_onResume = nullptr;
++        return g_samples;
++    }
++
++    // Period used when VBlankStart samples[i].tick was processed.
++    uint64_t intervalAt(const std::vector<Sample> &s, size_t i)
++    {
++        return s[i].pendingVBlankStart - s[i - 1u].pendingVBlankStart;
++    }
++
++    void expectChain(TestCase &t, const std::vector<Sample> &s, uint32_t loops)
++    {
++        t.Equals(static_cast<uint32_t>(s.size()), loops, "every loop iteration should have resumed");
++        for (size_t i = 0; i < s.size(); ++i)
++        {
++            t.Equals(s[i].pendingVBlankStarts, 1u, "exactly one VBlankStart should be pending at every resume");
++            if (i > 0u)
++                t.Equals(s[i].tick, s[i - 1u].tick + 1u, "VBlank ticks should be consecutive (none lost or doubled)");
++        }
++    }
++}
++
++void register_sched_vblank_tests()
++{
++    MiniTest::Case("SchedVBlankProfile", [](TestCase &tc)
++    {
++        tc.Run("SetGsCrt mode codes classify as in PCSX2", [](TestCase &t)
++        {
++            using ps2x::sched::GuestVideoMode;
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x2u) == GuestVideoMode::Ntsc, "0x2 is NTSC");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x0u) == GuestVideoMode::Ntsc, "0x0 is NTSC");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x3u) == GuestVideoMode::Pal, "0x3 is PAL");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x1u) == GuestVideoMode::Pal, "0x1 is PAL");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x1Au) == GuestVideoMode::Unknown, "VESA is not profiled");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x50u) == GuestVideoMode::Unknown, "DTV 480p is not profiled");
++            t.IsTrue(ps2x::sched::classifyCrtMode(0x83u) == GuestVideoMode::Unknown, "DVD PAL is not profiled");
++        });
++
++        tc.Run("PAL period is 20000 us / 5898240 cycles; unknown and NTSC keep 16667 us", [](TestCase &t)
++        {
++            ps2x::sched::setVBlankPolicyForTest({true, 0u});
++            ps2x::sched::resetGuestVideoModeForTest();
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP60, "unknown mode keeps the historical period");
++            ps2x::sched::noteGuestVideoMode(0x2u, 1u, "test", 0u);
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP60, "NTSC keeps the historical period");
++            ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", 0u);
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP50, "PAL uses 5898240 cycles");
++            t.Equals(static_cast<int64_t>(ps2x::sched::currentVBlankPeriod().host.count()), int64_t{20000},
++                     "PAL uses 20000 us");
++            ps2x::sched::noteGuestVideoMode(0x1Au, 0u, "test", 0u);
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP60, "a non-profiled mode returns to the historical period");
++            ps2x::sched::setVBlankPolicyForTest({false, 0u});
++            ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", 0u);
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP60, "policy off: PAL keeps the historical period");
++            ps2x::sched::setVBlankPolicyForTest({false, 50u});
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP50, "a forced 50 Hz applies without the profile");
++            ps2x::sched::setVBlankPolicyForTest({true, 60u});
++            t.Equals(ps2x::sched::currentVBlankPeriod().cycles, kP60, "the forced rate wins over a declared PAL mode");
++            ps2x::sched::setVBlankPolicyForTest({false, 0u});
++            ps2x::sched::resetGuestVideoModeForTest();
++        });
++
++        tc.Run("policy off: a PAL declaration does not change the VBlank chain", [](TestCase &t)
++        {
++            ps2x::sched::setVBlankPolicyForTest({false, 0u});
++            ps2x::sched::resetGuestVideoModeForTest();
++            const auto s = runLoop(8u, [](PS2Runtime &rt, uint64_t tick)
++                                   { if (tick == 2u) ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", tick); });
++            expectChain(t, s, 8u);
++            for (size_t i = 1; i < s.size(); ++i)
++                t.Equals(intervalAt(s, i), kP60, "every interval should stay historical");
++            ps2x::sched::resetGuestVideoModeForTest();
++        });
++
++        tc.Run("auto: PAL declared at tick K applies from VBlankStart K+1; PAL->NTSC->PAL is exact", [](TestCase &t)
++        {
++            ps2x::sched::setVBlankPolicyForTest({true, 0u});
++            ps2x::sched::resetGuestVideoModeForTest();
++            const auto s = runLoop(14u, [](PS2Runtime &, uint64_t tick)
++                                   {
++                                       if (tick == 3u) ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", tick);
++                                       if (tick == 7u) ps2x::sched::noteGuestVideoMode(0x2u, 1u, "test", tick);
++                                       if (tick == 10u) ps2x::sched::noteGuestVideoMode(0x3u, 1u, "test", tick);
++                                   });
++            expectChain(t, s, 14u);
++            uint64_t expected = 0u;
++            for (size_t i = 1; i < s.size(); ++i)
++            {
++                const uint64_t tick = s[i].tick; // interval scheduled when VBlankStart `tick` was processed
++                const bool pal = (tick >= 4u && tick <= 7u) || tick >= 11u;
++                t.Equals(intervalAt(s, i), pal ? kP50 : kP60, "interval after the declared mode, one VBlank later");
++                expected += intervalAt(s, i);
++            }
++            t.Equals(s.back().pendingVBlankStart - s.front().pendingVBlankStart, expected,
++                     "the deadline chain is the exact sum of the periods (no phase jump)");
++            ps2x::sched::setVBlankPolicyForTest({false, 0u});
++            ps2x::sched::resetGuestVideoModeForTest();
++        });
++
++        tc.Run("forced rate applies from the first VBlank after reset", [](TestCase &t)
++        {
++            ps2x::sched::setVBlankPolicyForTest({false, 50u});
++            ps2x::sched::resetGuestVideoModeForTest();
++            const auto s = runLoop(4u, nullptr);
++            expectChain(t, s, 4u);
++            t.Equals(s.front().tick, 1ull, "the first resume is tick 1");
++            t.Equals(s.front().pendingVBlankStart, 2u * kP50, "reset scheduled VBlank 1 at P50 and VBlank 2 at 2 * P50");
++            for (size_t i = 1; i < s.size(); ++i)
++                t.Equals(intervalAt(s, i), kP50, "forced 50 Hz intervals");
++            ps2x::sched::setVBlankPolicyForTest({false, 0u});
++        });
++    });
++
++}
