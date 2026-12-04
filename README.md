@@ -6,7 +6,72 @@ to native PC, using [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 **Target**: PAL Europe, `SLES_503.58`, version 1.02.
 
 **Status**: work in progress. This is a reverse-engineering / bring-up
-project, not a playable port.
+project, **NOT PLAYABLE** — not a playable port.
+
+### Current status (4 December 2026)
+
+- **Runtime**: PS2Recomp pinned in `upstream.lock.json` plus **42 reproducible
+  patches** (`patches/`, rebuilt deterministically by
+  `scripts/pipeline.py bootstrap`).
+- **Boot and menus**: cold boot, memory-card and language screens, title
+  screen and main menu work; NEW GAME starts the opening movies.
+- **Movies (PSS)**: the opening/attract movies play with recognizable video
+  at about real-time speed (≈50 fields/s on PAL) and, with the optional
+  settings below, **with audio** (PSS audio through the SPU2 ADMA path,
+  patch 40). The demo movie's PCM matches a reference extracted from the
+  disc byte for byte. Some frames still show visual errors (for example a
+  few corrupted frames when the opening movie starts).
+- **Gameplay**: from a **development checkpoint** of the first castle area,
+  Dante is visible and **responds to movement** (walks and runs with the
+  stick); the in-game status/pause menu opens and closes. Combat and other actions
+  have not been validated, there are visible graphical errors, and the game
+  is **not playable**. One long run did reach the castle from NEW GAME
+  (GAMEPLAY_002), but it took about 49 minutes of wall-clock time; there is
+  **no smooth session from NEW GAME to gameplay**.
+- **Audio**: cutscene voice (XAG, reconstructed `TSNDDRVM.IRX` HLE) and movie
+  audio (PSS) are audible. **Gameplay music and sound effects are still
+  incomplete** (menus and the castle are silent).
+- **Performance** (PERF_005, measured with 42 patches): far from real time
+  in 3D scenes — about **5–7 fields/s** with the default synchronous GS and
+  **7–11 fields/s** with the optional asynchronous GS, against 50 fields/s
+  for PAL. Movies run at full speed. The limit is the CPU: the **software
+  GS rasterizer** (≈90–125 ms per field) and **VU1** (≈50–95 ms per field);
+  the recompiled EE code is 1–2 % of the time and the GPU is almost idle.
+  See [`analysis/notes/PERF_004_PROGRESS.md`](analysis/notes/PERF_004_PROGRESS.md)
+  and the PERF_005 report (local, `analysis/local/`).
+- **Timing/scheduler**: optional **PAL video profile** — the EE scheduler
+  can run VBlanks at the 50 Hz field rate the game declares (patch 42), and
+  checkpoints keep that video mode (SCHED v2). An optional bound on the
+  wall-clock debt of the VBlank chain (patch 41) removes the catch-up bursts
+  after slow scenes. Both are opt-in; without them the runtime keeps the
+  historical 60 Hz behaviour.
+
+Optional runtime settings used for the current tests (all off by default):
+
+| Variable | Effect |
+|---|---|
+| `PS2X_SCHED_VIDEO_PROFILE=auto` | 50 Hz VBlanks when the game declares PAL (patch 42) |
+| `PS2X_SCHED_VBLANK_HZ=50` | force 50 Hz (needed with older checkpoints, which do not store the video mode) |
+| `PS2X_SCHED_MAX_HOST_LAG_MS=50` | bound the VBlank wall-clock debt (patch 41) |
+| `PS2X_IOP_HEAP_ALIAS=0x00020000:0x00080000` and `PS2X_SD_ADMA=1` | PSS movie audio (patch 40) |
+| `DMC_GS_ASYNC=1` | run the software GS on its own thread (patch 36, experimental) |
+
+Do not read any of the above as "playable", "complete", "ported", or
+"remastered" — none of that is true yet.
+
+## Development Footage
+
+Development captures of the build of 4 December 2026 (see the release notes
+for what each clip shows and how it was recorded). Gameplay footage comes
+from a development checkpoint, not from a continuous session started with
+NEW GAME:
+<https://github.com/Gui-Tora/dmc-recomp/releases/tag/footage-2026-12-04>
+
+## Status history (before December 2026)
+
+The list below records earlier milestones in the order they were reached.
+Items marked *(historical)* no longer describe the current state; see
+"Current status" above.
 
 - BLOCKER_001 (entry point / function-boundary corruption): **RESOLVED**
 - BLOCKER_002 (missing CD-read IOP service): **RESOLVED**
@@ -19,7 +84,9 @@ project, not a playable port.
 - DualSense/gamepad input works well enough to navigate in-game menus
 - Title screen reached
 - Rendering is still incomplete/corrupted
-- Later game states (gameplay, missions) are not yet functional. Past
+- *(historical, GAMEPLAY_001L — superseded: Dante is now visible and moves
+  in the castle, see "Current status")* Later game states (gameplay,
+  missions) are not yet functional. Past
   NEW GAME, the intro movie (`0x232`) plays to completion and the
   real-time office cutscene that follows runs to its end. Since
   GAMEPLAY_001L the IPU movie-texture path (`sceDmaRecvI`) no longer aborts:
@@ -32,17 +99,19 @@ project, not a playable port.
   [`analysis/notes/GAMEPLAY_CURRENT_STATUS.md`](analysis/notes/GAMEPLAY_CURRENT_STATUS.md)
 - First audible game audio: the cutscene's streamed voice/audio track
   (XAG, through a reconstructed HLE of the game's `TSNDDRVM.IRX` sound
-  driver). It plays at real-time speed and is not yet synchronized with the
+  driver). *(historical: movie audio now plays — patch 40; sound effects and
+  background music are still silent)* It plays at real-time speed and is not yet synchronized with the
   (much slower) emulated picture; sound effects, background music and movie
   audio are still silent
-- Performance is very low (far from real time): about 3–5 VSync/s
+- *(historical, before patches 36–42 and PERF_005 — see "Current status"
+  for current figures)* Performance is very low (far from real time): about 3–5 VSync/s
   (vs. 50 on PAL; 5.1 measured in the office on a clean Release build) even with the
   optional compiled VU1 programs (GAMEPLAY_001K, generated locally, see
   "Optional: compiled VU1 programs"). The 12.5 VSync/s measured in
   GAMEPLAY_001K predates GAMEPLAY_001L: back then the runtime silently
   dropped most of each frame's VIF1 DMA chain (characters were not drawn);
   now the full chain reaches VU1 and the GS
-- Known visual defects: dark foreground figures still to be compared with
+- *(state at VISUAL_001, not re-audited since)* Known visual defects: dark foreground figures still to be compared with
   the original, and 15 VU0 helper functions still replaced by diagnostic
   `ret0` stand-ins. The horizontal band and the green strip of the
   letterboxed presentation are fixed (VISUAL_001, patches 26–27); the
@@ -55,9 +124,6 @@ project, not a playable port.
   text, fire/smoke animation) after a GS double-buffer display
   environment fix, but playback is not yet fully correct (see
   BLOCKER_004)
-
-Do not read any of the above as "playable", "complete", "ported", or
-"remastered" — none of that is true yet.
 
 ## This repository does not include game data
 
@@ -148,7 +214,11 @@ original machine code / ELF, observed runtime behavior, PCSX2, RAM/register
 dumps, logs, hashes, and reproducible experiments. The AI tools help
 organize, implement, and audit that investigation — they don't replace it.
 
-## Current technical status
+## Technical history
+
+This section keeps the detailed explanation of each blocker as it was
+investigated. It is a record of how the project got here; the current state
+is summarised in "Current status" at the top.
 
 **BLOCKER_001** — entry point / function-boundary corruption, resolved by
 switching to a symtab-derived baseline instead of Ghidra's CSV export. See
@@ -355,22 +425,28 @@ now advances (it reached its end in one long Release run) and its voice
 track is audible. A small checkpoint tooling patch
 (`GAMEPLAY_001J_checkpoint_save_path_and_trigger.patch`) makes the F9 save
 path configurable and never overwrites. Details, measurements (including a
-CPU profile: ~83% of the game thread in the VU1 interpreter) and the
+CPU profile at that time, *historical*: ~83% of the game thread in the VU1
+interpreter, before the compiled VU1 programs and the later GS/VU1 work) and the
 retractions made along the way:
 [`analysis/notes/GAMEPLAY_001J_VISUAL_TRANSITION_DIAGNOSIS.md`](analysis/notes/GAMEPLAY_001J_VISUAL_TRANSITION_DIAGNOSIS.md).
 
-Known, currently out-of-scope limitations (not yet classified as blocking
-further progress):
+Known limitations recorded at GAMEPLAY_001J (items marked *historical* have
+since been addressed):
 
 - `CdModuleService` handles `mode=1`, `mode&2` and `mode&8` (patch
   `GAMEPLAY_001D_001G_cdmodule_mode2_sound_abi2.patch`); IOP/SPU sound
   effects are modelled as data only. The `TSNDDRVM` service models only the
   XAG stream channels (state, CD stream, audible output); sound effects,
-  BGM and the other driver queries are not implemented yet.
-- The scene after the intro uses hardware IPU movie textures
-  (`Movie_texture` → `sceDmaRecvI`), which the runtime does not emulate.
-- Rendering is incomplete/corrupted past the title screen.
-- The boot flow after the title screen is still under investigation.
+  BGM and the other driver queries are not implemented yet. *(Still true for
+  sound effects and BGM; movie audio was added later, patch 40.)*
+- *(historical, fixed in GAMEPLAY_001L)* The scene after the intro uses
+  hardware IPU movie textures (`Movie_texture` → `sceDmaRecvI`), which the
+  runtime did not emulate.
+- Rendering is incomplete/corrupted past the title screen. *(Still partly
+  true: 3D scenes render, with visible errors.)*
+- *(historical)* The boot flow after the title screen was still under
+  investigation; it now reaches the menus, the movies, the office scene and
+  — through a development checkpoint — the castle.
 
 ## Releases
 
@@ -379,6 +455,9 @@ executable, recompiled game code, binaries built from it, checkpoints or any
 other material derived from the game: you build everything locally from your
 own legally obtained copy. `v0.1.0-alpha` is **NOT PLAYABLE** — see
 [`CHANGELOG.md`](CHANGELOG.md).
+
+`footage-2026-12-04` is a footage release (development captures, see
+"Development Footage"), not a playable build.
 
 ## Build
 
