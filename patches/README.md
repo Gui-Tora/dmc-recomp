@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y un patches actualmente activos:
+arriba). Los cuarenta y dos patches actualmente activos:
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
    local): servicio HLE mínimo de lectura de CD para Devil May Cry
@@ -972,3 +972,39 @@ arriba). Los cuarenta y un patches actualmente activos:
       - L50 medido en una sola máquina;
       - las paradas del host ya no se recuperan acelerando el tiempo perdido.
       Documentación: `SCHED_DEBT_host_lag_bound.md` (este directorio) y `analysis/notes/SCHED_DEBT_HOST_LAG.md`.
+
+42. `SCHED_PAL_004_video_profile_sched_v2.patch` (convención A — companion
+    `SCHED_PAL_004_video_profile_sched_v2.md`). Planificador: perfil de vídeo PAL opcional (VBlank de 50 Hz cuando el
+    guest declara un modo PAL) y sección SCHED v2 de checkpoint que guarda el modo declarado. **Experimental y
+    opt-in.**
+    - Activación:
+      - `PS2X_SCHED_VIDEO_PROFILE=auto`: periodo PAL (20 000 µs = 5 898 240 ciclos EE) cuando el guest declara PAL
+        (`SetGsCrt` / `sceGsResetGraph`); NTSC y modo desconocido conservan el periodo histórico (16 667 µs =
+        4 915 299 ciclos);
+      - `PS2X_SCHED_VBLANK_HZ=N` (24–120): forzado explícito, con prioridad sobre `auto`; sirve para checkpoints
+        antiguos sin modo declarado;
+      - sin variables: periodo histórico, igual que con 41 parches.
+    - Independiente del parche 41: el perfil PAL no activa `PS2X_SCHED_MAX_HOST_LAG_MS`. Para las pruebas de audio
+      PSS de DMC: `auto` + `PS2X_SCHED_MAX_HOST_LAG_MS=50` + `PS2X_IOP_HEAP_ALIAS=0x00020000:0x00080000` +
+      `PS2X_SD_ADMA=1`.
+    - `ps2xRuntime/src/lib/Kernel/sched_vblank_profile.h` (nuevo, privado del runtime) y `EeScheduler.cpp`: el
+      periodo se lee solo al programar el siguiente VBlankStart (y en el arranque en frío). Una sola llamada
+      `scheduleEvent(deadlineCycle + periodo, max(anterior, ahora − L) + periodo de pared, VBlankStart)`: el ciclo lo
+      fija el perfil y la base de pared el parche 41.
+    - `Stubs/GS.cpp`, `Syscalls/System.cpp`: notificación del modo declarado.
+    - Checkpoints: el formato global `.dmck` sigue en versión 2; SCHED pasa a v2 (cuerpo v1 + `u8 mode, u8 crtMode,
+      u8 interlace, u8 reserved`). Identidad nueva `5243f27f2dc5a8a93bf496298dfb9193904e0b7c9bc832a5bd830613e75d4fdc`;
+      la antigua (`c3db86c0…`) solo se acepta con el contrato SCHED v1 exacto, y el modo se restaura como
+      desconocido. Los ejecutables anteriores a este parche rechazan los checkpoints SCHED v2.
+    - `ps2xTest`: `sched_vblank_tests.cpp` (5) y `sched_checkpoint_tests.cpp` (12); 572 en total.
+    - No cambia ninguna cabecera incluida por el EE generado (24 objetos del runtime, 0 de `generated`).
+    - Validación (exe `3feb2074`, construido desde `20515114`):
+      - suite 564/572, los mismos 8 fallos que con 41 parches; selftest de checkpoint 97/0;
+      - demo PSS `0x234` desde un checkpoint SCHED v2 con `auto` + L50: PCM idéntico a la referencia de la ISO, 0
+        recortes y 0 subdesbordamientos en la corrida validada (17,7 % recortado a 60 Hz);
+      - WAV XAG y PSS iguales a sus referencias; checkpoints SCHED v1 compatibles.
+    - Limitaciones: experimental; L50 medido en una máquina; VBlank de 500 µs, PAL no entrelazado, `CSR.FIELD` y
+      `SetTargetFPS(60)` sin cambios; respuesta visible al mando no verificada; las paradas del dispositivo de audio
+      del host siguen pudiendo recortar.
+      Documentación: `SCHED_PAL_004_video_profile_sched_v2.md` (este directorio) y
+      `analysis/notes/SCHED_PAL_VIDEO_PROFILE.md`.

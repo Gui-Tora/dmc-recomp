@@ -167,6 +167,10 @@
     {
       "path": "patches/SCHED_DEBT_host_lag_bound.patch",
       "sha256": "8fae74ea5f3860e8b011df069248e46f95578202bad5bcc5339be7dab9692edb"
+    },
+    {
+      "path": "patches/SCHED_PAL_004_video_profile_sched_v2.patch",
+      "sha256": "91fa3a7a46205b09808b2d531c2fe8f2305d2de2707c0eb590ebec2b5d87288f"
     }
   ],
   "patch_identity": {
@@ -175,5 +179,5 @@
     "timestamp": "1700000000 +0000",
     "message": "Apply DMC patchset (see upstream.lock.json: patches[])\n\nGenerated deterministically by scripts/pipeline.py bootstrap. Do not\nedit this commit directly -- edit the source patch file(s) in patches/\nand re-run bootstrap on a fresh vendor checkout instead."
   },
-  "patched_commit": "205151143b01769d58f3327f4dbbf73c6d182581"
+  "patched_commit": "f03ffbde1ac5719c01baca2952b9fb2232a21db8"
 }
