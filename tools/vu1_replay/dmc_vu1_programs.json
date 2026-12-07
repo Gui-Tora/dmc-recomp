@@ -26,12 +26,11 @@
         {"kind": 1, "pc": "0x1bc0", "note": "MSCNT used since the full DMA chains (PERF_001 P1-A)"},
         {"kind": 1, "pc": "0x2098", "note": "MSCNT used since the full DMA chains (PERF_001 P1-A)"},
         {"kind": 1, "pc": "0x27c8", "note": "MSCNT used since the full DMA chains (PERF_001 P1-A)"},
-        {"kind": 1, "pc": "0x2bc8", "note": "MSCNT used since the full DMA chains (PERF_001 P1-A)"}
+        {"kind": 1, "pc": "0x2bc8", "note": "MSCNT used since the full DMA chains (PERF_001 P1-A)"},
+        {"kind": 1, "pc": "0x20e0", "note": "MSCNT trampoline (B 0x1bc0) after the E-bit exit at 0x20d0; verified in PERF_008 (strict in-game verify, office and castle: 0 divergences, 0 skipped, 0 refused)"},
+        {"kind": 1, "pc": "0x2c10", "note": "MSCNT trampoline (B 0x27c8); verified in PERF_008 (strict in-game verify, office and castle: 0 divergences, 0 skipped, 0 refused)"}
       ],
-      "deferred_entries": [
-        {"kind": 1, "pc": "0x20e0", "note": "PERF_001 P1-A: generated without rejection but not yet executed in a verify run (first seen at VSync 16990 in the office benchmark); kept out of the compiled set until verified"},
-        {"kind": 1, "pc": "0x2c10", "note": "PERF_001 P1-A: generated without rejection but not yet executed in a verify run (first seen at VSync 16645 in the office benchmark); kept out of the compiled set until verified"}
-      ]
+      "deferred_entries": []
     }
   ]
 }
