@@ -8,6 +8,9 @@
 #include <string>
 #include "p311_pad_test.inc"
 #include "runtime/gs/gs_async_backend.h"
+#ifdef DMC_HAVE_PGS
+#include "dmc_gs_pgs.h" // PERF_012 experimental GPU GS (DMC_ENABLE_PGS=ON)
+#endif
 
 // PERF_004D (experimental, candidate patch 36): asynchronous GS raster backend, opt-in.
 //   DMC_GS_ASYNC=1                  install gsasync::GSAsyncBackend before the checkpoint load; unset: the synchronous
@@ -155,6 +158,9 @@ namespace
     {
         startP311PadTest();
         startDmcGsAsync(runtime); // PERF_004D (opt-in: DMC_GS_ASYNC=1)
+#ifdef DMC_HAVE_PGS
+        dmcStartPgsBackend(runtime); // PERF_012 (opt-in: DMC_GS_BACKEND=pgs)
+#endif
         registerRet0(runtime, 0x0016B8E0u, "Calc_md", dmcStub_Calc_md);
         registerRet0(runtime, 0x001A0180u, "capVu0MulMatrix_r", dmcStub_capVu0MulMatrix_r);
         registerRet0(runtime, 0x0016D920u, "Calc_scr_light", dmcStub_Calc_scr_light);

@@ -55,3 +55,41 @@ if(MSVC)
         target_compile_options(ps2EntryRunner PRIVATE "/MP${DMC_MSVC_MP_JOBS}")
     endif()
 endif()
+
+# PERF_012 (experimental, opt-in): paraLLEl-GS (Vulkan) as the GS, selected at run time with DMC_GS_BACKEND=pgs.
+# OFF (default): nothing below is configured and the build is unchanged. The library and its Granite dependency are
+# taken from a local checkout pinned to the commits below (checked here), built in their own static libraries so no
+# usage requirement reaches the generated sources of ps2EntryRunner (only dmc_overrides.cpp gets DMC_HAVE_PGS).
+option(DMC_ENABLE_PGS "Build the experimental paraLLEl-GS GPU GS backend (PERF_012)" OFF)
+set(DMC_PGS_SOURCE_DIR "" CACHE PATH "Checkout of Arntzen-Software/parallel-gs (with Granite, volk, vulkan-headers)")
+set(DMC_PGS_COMMIT "cc6184af7e0c03da603045ca371ffa5dae9b0655")
+set(DMC_PGS_GRANITE_COMMIT "16e7395f6a4858c1783dbf6f521f90b9d5f82ac5")
+if(DMC_ENABLE_PGS)
+    find_package(Git REQUIRED)
+    foreach(pgs_check "${DMC_PGS_SOURCE_DIR}|${DMC_PGS_COMMIT}" "${DMC_PGS_SOURCE_DIR}/Granite|${DMC_PGS_GRANITE_COMMIT}")
+        string(REPLACE "|" ";" pgs_pair "${pgs_check}")
+        list(GET pgs_pair 0 pgs_dir)
+        list(GET pgs_pair 1 pgs_want)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${pgs_dir}" rev-parse HEAD
+                        OUTPUT_VARIABLE pgs_head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE pgs_rc)
+        if(NOT pgs_rc EQUAL 0 OR NOT pgs_head STREQUAL pgs_want)
+            message(FATAL_ERROR "DMC_ENABLE_PGS: ${pgs_dir} is at '${pgs_head}', expected ${pgs_want}")
+        endif()
+    endforeach()
+    set(PARALLEL_GS_STANDALONE ON CACHE BOOL "" FORCE)
+    # paraLLEl-GS selects the static CRT when CMAKE_MSVC_RUNTIME_LIBRARY is unset; keep the project's /MD there.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    add_subdirectory("${DMC_PGS_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/parallel-gs" EXCLUDE_FROM_ALL)
+    unset(CMAKE_MSVC_RUNTIME_LIBRARY)
+    add_library(dmc_pgs_core STATIC runtime/dmc_pgs_core.cpp)
+    target_link_libraries(dmc_pgs_core PRIVATE parallel-gs)
+    set_target_properties(dmc_pgs_core PROPERTIES CXX_STANDARD 17)
+    if(MSVC)
+        target_compile_options(dmc_pgs_core PRIVATE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_library(dmc_gs_pgs STATIC runtime/dmc_gs_pgs.cpp)
+    target_link_libraries(dmc_gs_pgs PRIVATE ps2_runtime dmc_pgs_core)
+    target_link_libraries(ps2EntryRunner PRIVATE dmc_gs_pgs)
+    set_property(SOURCE runtime/dmc_overrides.cpp TARGET_DIRECTORY ps2EntryRunner APPEND PROPERTY
+        COMPILE_DEFINITIONS DMC_HAVE_PGS=1)
+endif()

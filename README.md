@@ -59,6 +59,26 @@ Optional runtime settings used for the current tests (all off by default):
 Do not read any of the above as "playable", "complete", "ported", or
 "remastered" — none of that is true yet.
 
+### Experimental GPU GS backend (branch `experiment/gs-vulkan-spike` only)
+
+An **experimental, opt-in** GS backend renders on the GPU with
+[paraLLEl-GS](https://github.com/Arntzen-Software/parallel-gs) (Vulkan,
+LGPL-3.0-or-later; fetched at a pinned commit by
+`scripts/fetch_parallel_gs.py`, never vendored). It lives on the
+experimental branch, not on `master`, and is off unless built with
+`-DDMC_ENABLE_PGS=ON` and started with `DMC_GS_BACKEND=pgs`; the software GS
+stays the default and the fallback.
+
+In the first tests (PERF_012, two development-checkpoint scenes, one
+laptop with an RTX 4060) it showed the real game image and roughly doubled
+the field rate (office 6.7 → 13.4 fields/s, castle 5.3–5.7 → 10.1–12.0),
+which is still far from the 50 fields/s of PAL. The limit is now VU1 on
+the CPU. It is **not stable**: the window image has frozen in two runs so
+far while the game kept running, checkpoints cannot be saved in GPU mode, menus/movies/loading are not
+validated, and several GS operations are only counted, not implemented.
+Status, architecture, build steps and open problems:
+[`analysis/notes/GPU_GS_MIGRATION_STATUS.md`](analysis/notes/GPU_GS_MIGRATION_STATUS.md).
+
 ## Development Footage
 
 Development captures of the build of 4 December 2026 (see the release notes
