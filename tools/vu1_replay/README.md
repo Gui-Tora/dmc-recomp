@@ -16,6 +16,34 @@ the runtime keys on (`a0dbee2aeac4dafa`) and writes `recomp/vu1c/vu1c_<hash>.cpp
 it without writing anything. The root `CMakeLists.txt` compiles whatever `.cpp` it finds in
 `recomp/vu1c/`; with none, the build and the game are unchanged (interpreter only).
 
+### Optional: exact fast path for the FMAC flags (`--fast-flags`, PERF_012C E1a)
+
+```
+python tools/vu1_replay/make_vu1c.py --fast-flags     # off by default
+```
+
+Each FMAC lane of the generated code normally computes its MAC/status flags with `vu1c::exactFlags`
+(and, for MADD/MSUB, `vu1c::productSticky`) from a `long double` evaluation of the exact result. With
+`--fast-flags` the generator first checks the biased exponent of the `float` result (and of the
+intermediate product for MADD/MSUB); when that alone proves there is no zero, underflow or overflow and
+the value is not saturated or flushed, the flags are just the sign and the slow path is skipped. Every
+other case runs the unchanged exact path, so results, MAC/status/sticky flags, cycles and PATH1 packets
+are identical. Conditions and proof: `analysis/notes/PERF_012C_VU1_FAST_FLAGS.md`.
+
+- **Reproducibility:** without the option the output is byte-identical to the generator without it
+  (`vu1c_a0dbee2aeac4dafa.cpp` SHA-256 `10a82da7…`); with it, `52a7c46b…`.
+- **Build requirement:** the gain depends on the Release `/d2OptimizeHugeFunctions` option that the root
+  `CMakeLists.txt` applies to `recomp/vu1c/*.cpp` (PERF_001). The bench `CMakeLists.txt` of this
+  directory does not apply it: use the bench for correctness only, not to time this option.
+- **Cost:** the VU1 object grows from 236 499 to 347 919 bytes of `.text` (+47 %) and compiles in
+  about 63–84 s instead of 45 s.
+- **Equivalence limits:** the proof assumes the current code generation (`/fp:precise`, no FMA
+  contraction, no FTZ/DAZ, round-toward-zero via `vu1c::RoundingScope`, operands normalised by
+  `vu1c::nrm`). After changing compiler, options or `vu/ps2_vu1_native.h`, rerun the regression
+  procedure below and the in-game strict verify.
+- MAC/status stay exact: the micro memory image contains `FMAND` readers (`0x0740`, `0x2500`,
+  `0x3110`), so they must never be dropped.
+
 Run-time selection (runtime patch `GAMEPLAY_001K_vu1_native_dispatch.patch`):
 
 | `PS2X_VU1_NATIVE` | Behaviour |
@@ -67,4 +95,6 @@ comparison reports zero differences.
 
 Regression procedure after any change to the generator, `vu/ps2_vu1_native.h`, the dispatcher or the
 interpreter: `--dispatch-tests 1`, `--native 1 --fuzz 8` on the office capture (all zero) and
-`--native 1` on the perturbed capture (exactly the three planted differences).
+`--native 1` on the perturbed capture (exactly the three planted differences). For `--fast-flags`,
+repeat it with the bench built from the `--fast-flags` output, and run the game with
+`PS2X_VU1_NATIVE=verify PS2X_VU1_VERIFY_STRICT=1` (0 divergences, 0 skipped, 0 refused).
