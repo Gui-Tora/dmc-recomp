@@ -17,6 +17,16 @@ from vu1isa import pair, upper_name, lower_name, dest, ft, fs, fd, vit, vis, vid
 CODE_SIZE = 0x4000
 FMAC_LATENCY = 4
 LANES = 'xyzw'
+# PERF_012C (E1a, off by default; make_vu1c.py --fast-flags): exact fast path for the FMAC MAC/status flags. When the
+# float result already proves that vu1c::exactFlags / vu1c::productSticky would only report the sign (no zero, underflow
+# or overflow, value left untouched), the generated code takes that sign and skips the long double expression and the
+# call; every other case runs the unchanged exact path, so flags, results and cycles are identical. Conditions on
+# biased exponents (operands normalised by nrm; RTZ rounding; proof in analysis/notes/PERF_012C_VU1_FAST_FLAGS.md):
+#   ADD/SUB/MUL (one rounding, u = RTZ(exact)):           1 <= exp(u) <= 253
+#   MADD/MSUB  (u = RTZ(acc +- RTZ(p)), exact = acc +- p): 2 <= exp(u) <= 253, 1 <= exp(pf) <= 253, exp(pf) <= exp(u)+21
+#   product-sum sticky (pf = RTZ(p), p exact in double):   1 <= exp(pf) <= 253
+# False (default): the output is byte-identical to the generator without this option.
+FAST_FLAGS = False
 
 
 def lane_bit(c):  # laneForComponent
@@ -365,9 +375,21 @@ def emit_upper(e, p):
             if 'ac' in fx:
                 e(f'        const float ac{c} = vu1c::nrm(acc[{c}]);')
             e(f'        float u{c} = {fx};')
-            e(f'        {{ const uint32_t f = vu1c::exactFlags(u{c}, {ex}); mac |= vu1c::macBits({lane_bit(c)}u, f); cur |= f; }}')
-            if right is not None:
-                e(f'        extra |= vu1c::productSticky(vs{c}, {right});')
+            if not FAST_FLAGS:
+                e(f'        {{ const uint32_t f = vu1c::exactFlags(u{c}, {ex}); mac |= vu1c::macBits({lane_bit(c)}u, f); cur |= f; }}')
+                if right is not None:
+                    e(f'        extra |= vu1c::productSticky(vs{c}, {right});')
+            elif right is None:
+                e(f'        {{ const uint32_t ub = std::bit_cast<uint32_t>(u{c}), ue = (ub >> 23) & 0xFFu;')
+                e(f'          const uint32_t f = (ue - 1u) < 253u ? ((ub >> 30) & 2u) : vu1c::exactFlags(u{c}, {ex});')
+                e(f'          mac |= vu1c::macBits({lane_bit(c)}u, f); cur |= f; }}')
+            else:
+                e(f'        {{ const uint32_t ub = std::bit_cast<uint32_t>(u{c}), ue = (ub >> 23) & 0xFFu;')
+                e(f'          const uint32_t pb = std::bit_cast<uint32_t>(vs{c} * {right}), pe = (pb >> 23) & 0xFFu;')
+                e(f'          const bool pok = (pe - 1u) < 253u;')
+                e(f'          const uint32_t f = ((ue - 2u) < 252u && pok && pe <= ue + 21u) ? ((ub >> 30) & 2u) : vu1c::exactFlags(u{c}, {ex});')
+                e(f'          mac |= vu1c::macBits({lane_bit(c)}u, f); cur |= f;')
+                e(f'          extra |= pok ? ((pb >> 30) & 2u) : vu1c::productSticky(vs{c}, {right}); }}')
         e('        fl.issue(mac, cur, extra);')
         e(f'        if (cyc + {FMAC_LATENCY} > pend) pend = cyc + {FMAC_LATENCY};')
         return ('acc', None, d) if to_acc else ('vf', dd, d)
@@ -765,6 +787,10 @@ def main():
     for a in sys.argv[3:]:
         if a.startswith('--support-include='):
             support = a.split('=', 1)[1]
+            continue
+        if a == '--fast-flags':  # PERF_012C E1a, see FAST_FLAGS
+            global FAST_FLAGS
+            FAST_FLAGS = True
             continue
         k, pc = a.split(':')
         entries.append((int(k), int(pc, 16)))
