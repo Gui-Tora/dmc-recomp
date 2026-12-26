@@ -1,5 +1,9 @@
 # Inspección de upstream
 
+> **Nota histórica.** Describe la inspección inicial de PS2Recomp `14b1e5cb`, antes de añadir código de DMC. Hoy existen
+> overrides en `runtime/dmc_overrides.cpp` y un perfil IOP `devil-may-cry-pal`, y FFmpeg se activa en el build validado.
+> Estado actual: `docs/ARCHITECTURE.md`.
+
 Revisión inspeccionada: `14b1e5cb39b4af7e6fc12f9a29fdc751efde49d7`.
 Wiki: `19913d78ba89adec620d6571856a76c8c9a8aa14`.
 

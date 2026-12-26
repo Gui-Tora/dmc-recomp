@@ -8,6 +8,82 @@ recompiled game code, binaries built from it, checkpoints, memory dumps or
 any other material derived from the game. You need your own legally obtained
 copy of the game to build and run anything.
 
+## [Unreleased] — changes in `master` since VISUAL_001 — still NOT PLAYABLE
+
+Patch numbers refer to the order in `upstream.lock.json`; each one is documented in
+[`patches/README.md`](patches/README.md). At `fed3860` there are 42.
+<!-- AFTER PATCH 44-47: add a new section above this one for the merged patches; do not edit this one. -->
+
+### VU1 (PR #23, 2026-12-07, and PR #25, 2026-12-13)
+
+- Two more VU1 entry points (`0x20e0`, `0x2c10`) are compiled: 17 in total. In the paired test, speed with the
+  synchronous GS rose by 13 % in the office and by 10–15 % in the castle. No gain was measured with the asynchronous GS.
+- New generator option `make_vu1c.py --fast-flags`, **off by default**: a faster exact path for the FMAC flags. Without
+  it the generated file is unchanged.
+
+### Timing (experimental, opt-in; PR #20 and #21, 2026-12-04)
+
+- **41** `PS2X_SCHED_MAX_HOST_LAG_MS` bounds how much host time the VBlank chain tries to recover, which removes speed
+  bursts after slow scenes.
+- **42** `PS2X_SCHED_VIDEO_PROFILE=auto` runs VBlanks at 50 Hz when the game declares PAL; `PS2X_SCHED_VBLANK_HZ` forces
+  a rate. Checkpoints now store the declared video mode (section SCHED v2). Older files still load, with an unknown
+  mode; older executables reject the new files.
+- Without these settings the previous 60 Hz behaviour is kept.
+
+### Audio (PR #16, #17, #18 and #19, 2026-11-20 to 2026-11-26)
+
+- **37** Audio mixer clocked by guest time, active by default, with optional deterministic WAV output.
+- **38** Volume, master volume and fades of the streamed cutscene voice, reconstructed from the game's sound driver.
+- **39** The voice resumes correctly after loading a checkpoint.
+- **40** Movie sound through SPU2 ADMA. **Experimental and opt-in:** needs both `PS2X_IOP_HEAP_ALIAS` and
+  `PS2X_SD_ADMA=1`.
+- Music and sound effects are still silent.
+
+### Asynchronous GS (experimental, opt-in; PR #15, 2026-11-18)
+
+- **36** `DMC_GS_ASYNC=1` runs the software GS on its own thread, with a bounded queue and a limit on pending upload
+  memory. Measured gain: ×1.64 in the office and ×1.77 in the castle, each in its own conditions.
+
+### Graphics and translation fixes (PR #12, 2026-11-06, and PR #13, 2026-11-10)
+
+- **32** The software GS honours `TEST.ZTE`: with it off, the depth test passes and depth is not written.
+- **33** Video-memory access uses function pointers instead of `std::function`. Same results.
+- **34** `PROT3W` and `LWU` follow the R5900. This removed large orange triangles from Dante's face.
+- **35** Triangles that share an edge no longer draw its pixels twice, which removed bright dots in the sky.
+- New bench `tools/gs_replay` to validate the software GS without running the game.
+
+### Gameplay and VU (PR #10 and #11, 2026-10-29)
+
+- **First playable frame, with a limited definition:** in the first castle area Dante is visible and can walk, run,
+  jump and land. It does not mean that the game is playable.
+- **29** Checkpoints can be saved during gameplay when the machine is at a safe point.
+- **30** VU0 macro instructions update the MAC flags. Dante no longer falls through the floor after a jump.
+- **31** The sign test in the compiled VU1 flags avoids a library call (+5.2 % in the castle).
+
+### Performance (PR #7 and #8, 2026-10-20 and 2026-10-21)
+
+- 11 more compiled VU1 entries, together with a compiler option for very large functions: 5.49 → 6.42 VSync/s in the
+  office.
+- **28** The bilinear filter skips three texture reads when both fractions are zero: 6.42 → 6.76 VSync/s.
+
+### Documentation
+
+- PR #14 (2026-11-18): notes for VISUAL_007–009 and PERF_004A–E.
+- PR #22 (2026-12-04): README status and the
+  [development footage release](https://github.com/Gui-Tora/dmc-recomp/releases/tag/footage-2026-12-04), which contains
+  recordings, not a build.
+
+### Notes on the older entries below
+
+They are kept as written. Since then:
+
+- VISUAL_001 is no longer under review: it was merged in PR #6 on 2026-10-19.
+- "No first playable frame" (GAMEPLAY_001L) and "no gameplay frame with player control" (`v0.1.0-alpha`) stopped being
+  true with PR #10.
+- The 12.48 VSync/s of GAMEPLAY_001K cannot be compared with later figures. The runtime was then dropping most of each
+  frame's drawing data, which patch 22 corrected.
+- Movie audio, silent in `v0.1.0-alpha`, is available as an option since patch 40.
+
 ## [Unreleased] — VISUAL_001 (under review) — still NOT PLAYABLE
 
 ### Fixed (general PS2Recomp runtime patches 26–27)
