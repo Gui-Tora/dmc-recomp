@@ -282,7 +282,9 @@ def prepare(args):
     config = tomllib.loads(raw)
     source_elf = Path(config['general']['input'])
     if not source_elf.is_absolute():
-        source_elf = source.parent / source_elf
+        # The versioned templates give the path from the repository root.
+        beside = source.parent / source_elf
+        source_elf = beside if beside.is_file() else ROOT / source_elf
     if digest(source_elf) != value['sha256']:
         raise ValueError('El ELF del export Ghidra no coincide con el ELF solicitado.')
 

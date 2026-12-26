@@ -25,3 +25,14 @@ __pycache__/
 *.elf
 *.ELF
 *.dmck
+# Defensive: game-derived files must never be committed, wherever they are.
+*.chd
+*.p2s
+*.ps2
+*.irx
+*.IRX
+*.gsrp
+*.bundle
+*.7z
+SLES_*
+/recomp/original/
