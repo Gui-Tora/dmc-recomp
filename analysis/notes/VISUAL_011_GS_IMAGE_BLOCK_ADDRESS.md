@@ -5,7 +5,8 @@ Parche: **45**, `patches/VISUAL_011_gs_image_block_addresses.patch` (SHA-256 `38
 
 **Dónde se validó en el juego:** en compilaciones de pruebas con un parche adicional, el 43, que `master` no contiene; las
 comparaciones de imagen, con GS por GPU (Vulkan) salvo donde se indica GS por CPU. Sobre la cadena de `master` se han
-ejecutado las pruebas unitarias; la comprobación en el juego con esa cadena exacta queda pendiente.
+ejecutado las pruebas unitarias. La comprobación posterior en el juego con esa cadena y el GS por CPU se recoge en
+`docs/KNOWN_ISSUES.md`, sección «Recent corrections».
 
 ## Conclusión
 

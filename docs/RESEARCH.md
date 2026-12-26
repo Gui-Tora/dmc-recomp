@@ -35,6 +35,9 @@ start. The complete list, in chronological order, is the
 | Movie sound | Buffer accounting and clock; the PCM of the demo movie matches a reference taken from the disc byte for byte | [AUDIO_002-5](../analysis/notes/AUDIO_002_5_PSS_ADMA.md) |
 | Silent footsteps | Cause located, not fixed | [AUDIO_002](../analysis/notes/AUDIO_002_SDRGETSTATE_PORT_STATES.md) |
 | PAL timing | 60 Hz schedule used for a 50 Hz game | [SCHED_PAL](../analysis/notes/SCHED_PAL_VIDEO_PROFILE.md) |
+| Status menu resources | The disc module rejected some plain copies and reported an old size | [CDMODULE_001](../analysis/notes/CDMODULE_001_ITEM_RESOURCE_LOADING.md) |
+| Menu pictures without colour | An image address was multiplied by 8 | [VISUAL_011](../analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md) |
+| Overexposed characters | A scale of zero was replaced by an unrelated register | [VISUAL_012A](../analysis/notes/VISUAL_012A_VU0_SCALEVECTOR_LIGHTING.md) |
 | VU1 | Separate document set | [Architecture](vu1/VU1_ARCHITECTURE.md), [validation](vu1/VU1_VALIDATION.md), [SIMD research](vu1/VU1_SIMD_RESEARCH.md) |
 
 ## A longer example: movie video

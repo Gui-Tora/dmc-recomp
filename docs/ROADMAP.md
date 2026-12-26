@@ -3,14 +3,14 @@
 Direction of the project, without dates or promises. The aim is to reproduce the original PAL release faithfully, and
 to document how that was achieved.
 
-Reviewed at `fed3860`.
+Reviewed with 45 PS2Recomp patches in `master`.
 
 ## Decided
 
-- **Publish the pending corrections** listed in
-  [KNOWN_ISSUES.md](KNOWN_ISSUES.md#defects-with-a-fix-that-is-not-published-yet), one reviewed patch per cause.
-  <!-- AFTER PATCH 44-47: delete this item. -->
-- **Measure a new performance baseline** once those corrections are merged, because they change the scenes.
+- **Publish the pending correction** of the VU0 random register, described in
+  [KNOWN_ISSUES.md](KNOWN_ISSUES.md#defects-with-a-fix-that-is-not-published-yet).
+  <!-- AFTER PATCH 47: delete this item. -->
+- **Measure a new performance baseline** once that correction is merged, because it changes the scenes.
 - **Keep the reference paths.** The VU1 interpreter and the software GS stay available to validate faster versions.
 - **Keep experimental features opt-in** until they are validated.
 

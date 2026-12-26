@@ -65,7 +65,8 @@ limitaciones.
 
 **Dónde se validó en el juego:** en compilaciones de pruebas con un parche adicional, el 43, que `master` no contiene; las
 comparaciones de imagen, con GS por GPU (Vulkan) salvo donde se indica GS por CPU. Sobre la cadena de `master` se han
-ejecutado las pruebas unitarias; la comprobación en el juego con esa cadena exacta queda pendiente.
+ejecutado las pruebas unitarias. La comprobación posterior en el juego con esa cadena y el GS por CPU se recoge en
+`docs/KNOWN_ISSUES.md`, sección «Recent corrections».
 
 - Diagnóstico A/B y comparación con una grabación de PCSX2: con la escala de `f12` (B), caras, pelo, espada y Trish
   coinciden con PCSX2; con el stub anterior (A) salen ×2–×17.

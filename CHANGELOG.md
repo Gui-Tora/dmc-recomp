@@ -8,11 +8,31 @@ recompiled game code, binaries built from it, checkpoints, memory dumps or
 any other material derived from the game. You need your own legally obtained
 copy of the game to build and run anything.
 
+## [Unreleased] — corrections after `fed3860` — still NOT PLAYABLE
+
+Patches 44 to 46 bring the lock from 42 to 45 entries. Patch identifiers are historical: there is no patch 43 in
+`master`, because that number belongs to the experimental GPU backend. The generated code does not change.
+<!-- AFTER PATCH 47: add patch 47 to this section and update the count. -->
+
+### Menus and lighting
+
+- **44** Disc module: plain copies with modes 0 and 5 are accepted, the item-read request (function 7) is handled, and the
+  reported size is always that of the current read. The status menus can load their resources.
+- **45** `sceGsExecLoadImage` and `sceGsExecStoreImage` use the block address they receive instead of multiplying it by 8.
+  This affects menu names, icons and item pictures, the CAPCOM logo and the memory card loading screen. Minimal
+  backport of part of upstream `ccc1655f`.
+- **46** `sceVu0ScaleVector` takes its scale only from `f12`. Lights outside their radius no longer add light to characters
+  and objects. Minimal backport of part of upstream `ccc1655f`.
+
+What has been checked for each patch is recorded in
+[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md#recent-corrections). Existing checkouts must move the PS2Recomp tree back to
+the pinned commit before running `bootstrap`; see
+[docs/BUILDING.md](docs/BUILDING.md#older-clones).
+
 ## [Unreleased] — changes in `master` since VISUAL_001 — still NOT PLAYABLE
 
 Patch numbers refer to the order in `upstream.lock.json`; each one is documented in
 [`patches/README.md`](patches/README.md). At `fed3860` there are 42.
-<!-- AFTER PATCH 44-47: add a new section above this one for the merged patches; do not edit this one. -->
 
 ### VU1 (PR #23, 2026-12-07, and PR #25, 2026-12-13)
 

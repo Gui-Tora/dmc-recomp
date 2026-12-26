@@ -1028,7 +1028,7 @@ identificador menos uno:
       - el original (PCSX2) confirma destinos, tamaños, `mode=5` y `fno=8`;
       - `patched_commit` reproducido por `apply_patchset()`;
       - suite sin regresiones;
-      - en el juego, solo en una compilación de pruebas con el parche 43 (GS por GPU y por CPU).
+      - en el juego, en una compilación de pruebas con el parche 43 (GS por GPU y por CPU).
     - Limitaciones: `&8` sin `&2` sigue sin soporte; el `recv` de las RPC `NOWAIT` es síncrono (comportamiento del
       runtime); el defecto visual de los menús es posterior a la carga (VISUAL_011).
       Documentación: `CDMODULE_001_plain_copy_modes_fno7_alias.md` (este directorio) y
@@ -1047,7 +1047,7 @@ identificador menos uno:
     - Validación:
       - `patched_commit` `3438c02e` reproducido por `apply_patchset()`;
       - suite con las mismas fallas por nombre que la referencia del 44;
-      - en el juego, solo en una compilación de pruebas con el parche 43 (GS por GPU y por CPU):
+      - en el juego, en una compilación de pruebas con el parche 43 (GS por GPU y por CPU):
         inventario (estrella, amuleto, nombres, iconos, marcos), logo CAPCOM y pantalla de carga de la
         tarjeta de memoria corregidos; oficina idéntica; PSS y CDMODULE sin cambios.
     - Limitaciones: `Vram_clr` pasa a borrar los 4 MB (antes 512 KB), sin observación separada; `Color_edit_disp`
@@ -1068,7 +1068,7 @@ identificador menos uno:
     - Validación:
       - `patched_commit` `c0fe8e9e` reproducido por `apply_patchset()`;
       - suite con las mismas fallas por nombre que la referencia del 45;
-      - en el juego, solo en una compilación de pruebas con GS por GPU y el 43; comparación con PCSX2:
+      - en el juego, en una compilación de pruebas con GS por GPU y el 43; comparación con PCSX2:
          caras, pelo, espada y Trish iguales al original, A ×2–×17;
       - exe definitivo idéntico píxel a píxel al diagnóstico B (oficina 331/331, castillo
         248/248); CPU estable; menús e inventario iguales.

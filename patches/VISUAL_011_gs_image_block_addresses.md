@@ -122,7 +122,8 @@ que el GS recibió: la dirección del paquete temporal depende del arena del run
 
 **Dónde se validó en el juego:** en compilaciones de pruebas con un parche adicional, el 43, que `master` no contiene; las
 comparaciones de imagen, con GS por GPU (Vulkan) salvo donde se indica GS por CPU. Sobre la cadena de `master` se han
-ejecutado las pruebas unitarias; la comprobación en el juego con esa cadena exacta queda pendiente.
+ejecutado las pruebas unitarias. La comprobación posterior en el juego con esa cadena y el GS por CPU se recoge en
+`docs/KNOWN_ISSUES.md`, sección «Recent corrections».
 
 **GS por CPU (captura `gs_replay`, `replay` IDENTICAL):**
 - las 40 subidas HLE van a `DBP = CBP` (5048…5112);
