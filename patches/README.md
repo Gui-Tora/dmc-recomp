@@ -63,7 +63,10 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y dos patches actualmente activos:
+arriba). Los cuarenta y tres patches actualmente activos (identificadores
+1–42 y 44). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
+para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
+identificador menos uno:
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
    local): servicio HLE mínimo de lectura de CD para Devil May Cry
@@ -1008,3 +1011,25 @@ arriba). Los cuarenta y dos patches actualmente activos:
       del host siguen pudiendo recortar.
       Documentación: `SCHED_PAL_004_video_profile_sched_v2.md` (este directorio) y
       `analysis/notes/SCHED_PAL_VIDEO_PROFILE.md`.
+
+<!-- Fin de la lista 1–42. Este comentario separa las listas para que Markdown muestre 44 y no 43. -->
+
+44. `CDMODULE_001_plain_copy_modes_fno7_alias.patch` (convención A — companion
+    `CDMODULE_001_plain_copy_modes_fno7_alias.md`). CDMODULE: lecturas simples con la semántica de
+    `CdReadProc@0x7E0` del IRX.
+    - `mode` sin `&2` ni `&8` (0, 1, 5) es la misma copia al EE.
+    - `fno=7` (`CdItemRead`) es alias de `fno=2` (tabla `0x2798`, entrada `0x18B4`).
+    - `EE_TransSize` vale 0 al empezar cada lectura bien formada (`0x838`), así que `fno=8` nunca devuelve el tamaño
+      de la lectura anterior.
+    - Dos campos genéricos en `CdModuleBindings` (`plainCopySelectBits`, `readAliasFunction`), con valor 0 por
+      defecto; solo el perfil de DMC los activa (`0x0A`, `7`). Los logs indican el `fno` real.
+    - `ps2xTest`: 15 tests en `ps2_iop_tests.cpp` (suite `DMC CDMODULE CdReadProc semantics (patch 44)`).
+    - Validación:
+      - el original (PCSX2) confirma destinos, tamaños, `mode=5` y `fno=8`;
+      - `patched_commit` reproducido por `apply_patchset()`;
+      - suite sin regresiones;
+      - en el juego, solo en una compilación de pruebas con el parche 43 (GS por GPU y por CPU).
+    - Limitaciones: `&8` sin `&2` sigue sin soporte; el `recv` de las RPC `NOWAIT` es síncrono (comportamiento del
+      runtime); el defecto visual de los menús es posterior a la carga (VISUAL_011).
+      Documentación: `CDMODULE_001_plain_copy_modes_fno7_alias.md` (este directorio) y
+      `analysis/notes/CDMODULE_001_ITEM_RESOURCE_LOADING.md`.

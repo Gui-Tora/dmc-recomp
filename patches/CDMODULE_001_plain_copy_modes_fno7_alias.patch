@@ -1,0 +1,602 @@
+diff --git a/ps2xIOP/src/builtin_profiles.cpp b/ps2xIOP/src/builtin_profiles.cpp
+index 7a88f14..60b157e 100644
+--- a/ps2xIOP/src/builtin_profiles.cpp
++++ b/ps2xIOP/src/builtin_profiles.cpp
+@@ -124,6 +124,12 @@ namespace ps2x::iop::detail
+                 .requestModeOffset = 0x14u,
+                 .minimumRequestBytes = 0x15u,
+                 .supportedMode = 1u,
++                // Patch 44 (CDMODULE_001): CdReadProc tests only mode&2 and mode&8
++                // (EE CdFileRead passes mode 0 from Item_menu_init, Map_menu_init, ...).
++                .plainCopySelectBits = 0x0Au,
++                // EE CdItemRead@0x1CF000 issues fno=7; CallCdModule@0x1CEC10 fills the same
++                // request layout (LBA already offset by index*sectors, mode=5).
++                .readAliasFunction = 7u,
+                 // CDMODULE.IRX main_func2@0x19EC registers cdfunc2@0x1994
+                 // with sid 0x87654321 (lui/ori at 0x1A0C/0x1A10).
+                 .secondarySid = 0x87654321u,
+diff --git a/ps2xIOP/src/module_factories.h b/ps2xIOP/src/module_factories.h
+index e1e66a8..b4e157f 100644
+--- a/ps2xIOP/src/module_factories.h
++++ b/ps2xIOP/src/module_factories.h
+@@ -171,9 +171,22 @@ namespace ps2x::iop::detail
+         // skip count at bits 16+4*slot.
+         uint32_t requestSelectionOffset = 0x10u;
+         uint32_t modeSelectPortCount = 2u;
+-        // Plain EE-bound copy mode. mode&2 uses the descriptor handler (with
+-        // the mode&8 selection above when that bit is also set).
++        // Plain EE-bound copy mode, matched exactly when plainCopySelectBits == 0.
++        // mode&2 uses the descriptor handler (with the mode&8 selection above when
++        // that bit is also set).
+         uint8_t supportedMode = 1u;
++        // Patch 44 (CDMODULE_001): CDMODULE.IRX CdReadProc@0x7E0 reads request+0x14 four
++        // times (0x840, 0x8A0, 0x91C, 0xAF4) and only tests mode&2 and mode&8; no other bit is
++        // consulted, so any mode with neither bit runs the same type-0 EE copy as supportedMode
++        // (request[0x16] is forced to 0 by CdReadProcess@0xC48). When non-zero, a non-&2 request
++        // is a plain copy iff (mode & plainCopySelectBits) == 0; mode&8 without &2 stays
++        // unsupported (TsndPortInit on the plain path is not modeled). 0 keeps the historical
++        // exact match against supportedMode.
++        uint8_t plainCopySelectBits = 0u;
++        // Patch 44 (CDMODULE_001): another cdfunc number that runs the same read as
++        // readFunction (CDMODULE.IRX table 0x2798: fno 2 and 7 both jump to 0x18B4 ->
++        // CdReadProcess(fno, request, 0), which ignores fno). 0 = none.
++        uint32_t readAliasFunction = 0u;
+         // cdfunc fno=8 returns EE_TransSize (bytes moved to EE by the last
+         // CdReadProc / CdMovieTransProc).
+         uint32_t transferSizeQueryFunction = 8u;
+diff --git a/ps2xIOP/src/modules/cdmodule.cpp b/ps2xIOP/src/modules/cdmodule.cpp
+index 9a1f507..4ffbbd1 100644
+--- a/ps2xIOP/src/modules/cdmodule.cpp
++++ b/ps2xIOP/src/modules/cdmodule.cpp
+@@ -251,7 +251,8 @@ namespace ps2x::iop::detail
+                 {
+                     return handleInit(request);
+                 }
+-                if (request.function == m_bindings.readFunction)
++                if (request.function == m_bindings.readFunction ||
++                    (m_bindings.readAliasFunction != 0u && request.function == m_bindings.readAliasFunction))
+                 {
+                     return handleRead(request);
+                 }
+@@ -555,7 +556,7 @@ namespace ps2x::iop::detail
+                 if (m_bindings.sectorSize < 32u ||
+                     m_bindings.sectorSize > 65536u || resourceSize < m_bindings.sectorSize)
+                 {
+-                    logUnsupported(mode, resourceSize);
++                    logUnsupported(mode, resourceSize, request.function);
+                     return result;
+                 }
+                 const bool mode8 = (mode & 8u) != 0u;
+@@ -732,7 +733,7 @@ namespace ps2x::iop::detail
+                 result.resultAddress = request.receive.address;
+                 writeTransferCountResponse(request.receive, transferCount);
+                 std::ostringstream out;
+-                out << '[' << m_bindings.serviceName << "] fno=" << m_bindings.readFunction
++                out << '[' << m_bindings.serviceName << "] fno=" << request.function
+                     << " resourceId=0x" << std::hex << resourceId << " lba=0x" << lba
+                     << " size=0x" << resourceSize << " dest=0x" << dest
+                     << " mode=" << std::dec << static_cast<uint32_t>(mode)
+@@ -888,23 +889,31 @@ namespace ps2x::iop::detail
+                     return result;
+                 }
+ 
++                // Patch 44 (CDMODULE_001): a request that gets here is a CdReadProc call, which
++                // clears EE_TransSize at 0x838 before any transfer; only the transfers of this
++                // read add to it. A zero-size read, or one refused below, therefore reports 0 to
++                // a later fno=8, never the previous read's size. Malformed requests rejected
++                // above never reach CdReadProc and leave EE_TransSize unchanged.
++                m_eeTransSize = 0u;
++                m_eeTransSizeValid = true;
++
+                 if ((mode & 2u) != 0u)
+                 {
+                     return handleBlockRead(request, resourceId, lba, size, dest, mode);
+                 }
+ 
+-                if (mode != m_bindings.supportedMode)
++                const bool plainCopy = m_bindings.plainCopySelectBits != 0u
++                                           ? (mode & m_bindings.plainCopySelectBits) == 0u
++                                           : mode == m_bindings.supportedMode;
++                if (!plainCopy)
+                 {
+-                    // Only mode==1 (the plain EE-bound copy CDMODULE.IRX's
+-                    // trans_process_tbl selects for header.type==0) has been
+-                    // demonstrated against the real IRX protocol. mode&2 reads a
+-                    // header from disc first; mode&8 drives block
+-                    // selection/progression and sound calls; other type entries
+-                    // route to IOP/SPU transfers instead of EE. None of that is
+-                    // modeled here -- copying raw bytes for an unrecognized mode
+-                    // would silently diverge from the original contract, so the
+-                    // request is left unhandled instead of a false success.
+-                    logUnsupported(mode, size);
++                    // CdReadProc tests only mode&2 (handled above) and mode&8. With
++                    // plainCopySelectBits a request rejected here has mode&8 without
++                    // &2: the IRX would run TsndPortInit (0x8B8-0x8DC) before the type-0
++                    // copy, which this path does not model, so it is left unhandled
++                    // instead of a false success. Without plainCopySelectBits only
++                    // supportedMode is accepted (behavior before patch 44).
++                    logUnsupported(mode, size, request.function);
+                     return result;
+                 }
+ 
+@@ -918,7 +927,7 @@ namespace ps2x::iop::detail
+                     return result;
+                 }
+ 
+-                // cdfunc fno=2 calls CdReadProcess(fno, request, 0), which stores
++                // cdfunc fno=2 (and fno=7: same entry 0x18B4) calls CdReadProcess(fno, request, 0), which stores
+                 // request[0x16]=0, so CdReadProc synthesizes one type-0 (EE)
+                 // descriptor. trans_mem_to_ee (0x6C0-0x6EC, 0x750-0x78C) DMAs
+                 // round_up(chunk,16) bytes per 0x60000-byte chunk from the CD read
+@@ -1013,7 +1022,7 @@ namespace ps2x::iop::detail
+                 m_eeTransSizeValid = true;
+                 writeTransferCountResponse(request.receive, dmaSize);
+ 
+-                logSuccess(resourceId, lba, size, dest, mode, tailNote);
++                logSuccess(resourceId, lba, size, dest, mode, tailNote, request.function);
+                 return result;
+             }
+ 
+@@ -1281,20 +1290,20 @@ namespace ps2x::iop::detail
+                 m_host.log(LogLevel::Warning, '[' + m_bindings.serviceName + "/MOVIE] " + message);
+             }
+ 
+-            void logUnsupported(uint8_t mode, uint32_t size) const
++            void logUnsupported(uint8_t mode, uint32_t size, uint32_t function = 0u) const
+             {
+                 m_host.log(LogLevel::Warning,
+                            '[' + m_bindings.serviceName + "] unsupported fno=" +
+-                               std::to_string(m_bindings.readFunction) +
++                               std::to_string(function != 0u ? function : m_bindings.readFunction) +
+                                " mode=" + std::to_string(static_cast<uint32_t>(mode)) +
+                                " size=0x" + toHex(size));
+             }
+ 
+             void logSuccess(uint32_t resourceId, uint32_t lba, uint32_t size, uint32_t dest, uint8_t mode,
+-                            const std::string &extra = {}) const
++                            const std::string &extra = {}, uint32_t function = 0u) const
+             {
+                 std::ostringstream out;
+-                out << '[' << m_bindings.serviceName << "] fno=" << m_bindings.readFunction
++                out << '[' << m_bindings.serviceName << "] fno=" << (function != 0u ? function : m_bindings.readFunction)
+                     << " resourceId=0x" << std::hex << resourceId
+                     << " lba=0x" << lba
+                     << " size=0x" << size
+diff --git a/ps2xTest/src/ps2_iop_tests.cpp b/ps2xTest/src/ps2_iop_tests.cpp
+index 5eae8e3..d3a6b5d 100644
+--- a/ps2xTest/src/ps2_iop_tests.cpp
++++ b/ps2xTest/src/ps2_iop_tests.cpp
+@@ -1,5 +1,7 @@
+ #include "MiniTest.h"
+ #include "ps2x/iop/iop_subsystem.h"
++// Patch 44: the CDMODULE tests build the service from explicit (default) bindings.
++#include "../../ps2xIOP/src/module_factories.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -349,6 +351,175 @@ namespace
+     }
+ }
+ 
++namespace
++{
++    // Patch 44 (CDMODULE_001): fixture for the CDMODULE.IRX CdReadProc semantics tests below. Synthetic disc image and a
++    // 32 MiB EE filled with a sentinel, so any write outside the expected DMA range is detected.
++    constexpr uint32_t kCdSid = 0x12345678u;
++    constexpr uint32_t kCdSid2 = 0x87654321u;
++    constexpr uint32_t kCdSend = 0x1000u;
++    constexpr uint32_t kCdRecv = 0x1100u;
++    constexpr uint32_t kCdSector = 2048u;
++    constexpr uint32_t kCdEeSize = 32u * 1024u * 1024u;
++    constexpr uint8_t kCdSentinel = 0xCCu;
++
++    struct CdModuleFixture
++    {
++        FakeIopHost host{kCdEeSize};
++        std::vector<uint8_t> disc;
++        std::unique_ptr<ps2x::iop::IopSubsystem> subsystem;
++        std::unique_ptr<ps2x::iop::detail::IopService> service;
++        bool configured = false;
++
++        // Default: the DMC profile (real bindings). With custom bindings the service is used directly.
++        explicit CdModuleFixture(const ps2x::iop::detail::CdModuleBindings *custom = nullptr)
++        {
++            disc.resize(64u * kCdSector);
++            for (size_t i = 0; i < disc.size(); ++i)
++                disc[i] = static_cast<uint8_t>(i * 131u + (i >> 11) * 7u + 1u);
++            host.hostFileContents["fake/disc.iso"] = disc;
++            if (custom)
++            {
++                service = ps2x::iop::detail::createCdModuleService(host, *custom);
++                configured = service != nullptr;
++            }
++            else
++            {
++                subsystem = std::make_unique<ps2x::iop::IopSubsystem>(host);
++                std::string error;
++                configured = subsystem->configure({"SLES_503.58", 0x00100008u, 0x77654AD2u}, &error);
++            }
++            std::fill(host.memory.begin(), host.memory.end(), kCdSentinel);
++        }
++
++        void setDisc(size_t offset, const std::vector<uint8_t> &bytes)
++        {
++            std::copy(bytes.begin(), bytes.end(), disc.begin() + static_cast<std::ptrdiff_t>(offset));
++            host.hostFileContents["fake/disc.iso"] = disc;
++        }
++
++        // 112-byte request as CallCdModule@0x1CEB9C (SLES_503.58) builds it.
++        void request(uint16_t res, uint16_t index, uint32_t lba, uint32_t size, uint32_t dest, uint32_t sel, uint8_t mode)
++        {
++            std::array<uint8_t, 112> r{};
++            std::memcpy(&r[0], &res, 2);
++            std::memcpy(&r[2], &index, 2);
++            std::memcpy(&r[4], &lba, 4);
++            std::memcpy(&r[8], &size, 4);
++            std::memcpy(&r[0xC], &dest, 4);
++            std::memcpy(&r[0x10], &sel, 4);
++            r[0x14] = mode;
++            host.writeGuest(kCdSend, r.data(), r.size());
++        }
++
++        ps2x::iop::RpcResult rpc(uint32_t sid, uint32_t function, uint32_t sendAddress, uint32_t sendSize)
++        {
++            const uint32_t poison = 0xEEEEEEEEu;
++            host.writeGuest(kCdRecv, &poison, sizeof(poison));
++            ps2x::iop::RpcRequest q{};
++            q.sid = sid;
++            q.function = function;
++            q.send = {sendAddress, sendSize};
++            q.receive = {kCdRecv, 4u};
++            return subsystem ? subsystem->handleRpc(q) : service->handleRpc(q);
++        }
++
++        struct Answer
++        {
++            bool handled = false;
++            uint32_t value = 0u;
++        };
++
++        Answer call(uint32_t sid, uint32_t function, uint32_t sendSize = 112u)
++        {
++            const ps2x::iop::RpcResult result = rpc(sid, function, kCdSend, sendSize);
++            Answer a;
++            a.handled = result.handled;
++            host.readGuest(kCdRecv, &a.value, sizeof(a.value));
++            return a;
++        }
++
++        // cdfunc fno=8 (0x18CC): no send buffer, 4-byte receive.
++        Answer fno8()
++        {
++            const ps2x::iop::RpcResult result = rpc(kCdSid, 8u, 0u, 0u);
++            Answer a;
++            a.handled = result.handled;
++            host.readGuest(kCdRecv, &a.value, sizeof(a.value));
++            return a;
++        }
++
++        bool equalsDisc(uint32_t dest, size_t discOffset, size_t count) const
++        {
++            return std::equal(disc.begin() + static_cast<std::ptrdiff_t>(discOffset),
++                              disc.begin() + static_cast<std::ptrdiff_t>(discOffset + count),
++                              host.memory.begin() + dest);
++        }
++
++        // Every guest byte outside the allowed ranges (and the request/receive buffers) still holds the sentinel.
++        bool untouchedExcept(std::vector<std::pair<uint32_t, uint32_t>> allowed) const
++        {
++            allowed.push_back({kCdSend, kCdSend + 112u});
++            allowed.push_back({kCdRecv, kCdRecv + 4u});
++            std::sort(allowed.begin(), allowed.end());
++            uint32_t pos = 0u;
++            const auto clean = [this](uint32_t from, uint32_t to)
++            {
++                return std::all_of(host.memory.begin() + from, host.memory.begin() + to,
++                                   [](uint8_t x) { return x == kCdSentinel; });
++            };
++            for (const auto &[from, to] : allowed)
++            {
++                if (from > pos && !clean(pos, from))
++                    return false;
++                pos = std::max(pos, to);
++            }
++            return clean(pos, static_cast<uint32_t>(host.memory.size()));
++        }
++
++        bool logged(std::string_view needle) const
++        {
++            return std::any_of(host.logs.begin(), host.logs.end(), [&](const auto &entry)
++                               { return entry.second.find(needle) != std::string::npos; });
++        }
++
++        // mode&2 descriptor header at LBA 30: 32-byte {type, size, slot, sectorOffset} entries, 0xFFFFFFFF terminator.
++        void writeBlockHeader(bool withSound)
++        {
++            std::vector<uint8_t> header(kCdSector, 0u);
++            size_t n = 0u;
++            const auto put = [&](uint32_t type, uint32_t size, uint32_t slot, uint32_t sector)
++            {
++                std::memcpy(&header[n * 32u + 0u], &type, 4);
++                std::memcpy(&header[n * 32u + 4u], &size, 4);
++                std::memcpy(&header[n * 32u + 8u], &slot, 4);
++                std::memcpy(&header[n * 32u + 12u], &sector, 4);
++                ++n;
++            };
++            put(0u, 0x1234u, 0u, 1u);
++            put(0u, 0x800u, 0u, 3u);
++            if (withSound)
++            {
++                put(1u, 0x40u, 0u, 5u);  // IOP sound header, slot 0 (no secondary EE DMA)
++                put(2u, 0x100u, 0u, 6u); // SPU upload to soundSpuBase[0]
++            }
++            put(0xFFFFFFFFu, 0u, 0u, 0u);
++            setDisc(30u * kCdSector, header);
++            std::vector<uint8_t> soundHeader(0x40u, 0x11u);
++            const uint32_t vabHeaderOffset = 0x20u;
++            std::memcpy(&soundHeader[4], &vabHeaderOffset, 4);
++            setDisc(35u * kCdSector, soundHeader);
++        }
++
++        // fno=1 (CdInit@0x1D0): request+0xC = sound data address.
++        void soundInit()
++        {
++            request(0u, 0u, 0u, 0u, 0x743640u, 0u, 0u);
++            (void)rpc(kCdSid, 1u, kCdSend, 112u);
++        }
++    };
++}
++
+ void register_ps2_iop_tests()
+ {
+     MiniTest::Case("PS2IopSubsystem", [](TestCase &tc)
+@@ -1066,4 +1237,249 @@ void register_ps2_iop_tests()
+         });
+ #endif
+     });
++
++    // Patch 44 (CDMODULE_001): CDMODULE.IRX (SHA-256 9d51f16d...34fa) CdReadProc semantics, as used by SLES_503.58.
++    // Expectations come from the IRX and the EE client: cdfunc table 0x2798 (fno 2 and 7 -> 0x18B4 ->
++    // CdReadProcess(fno, request, 0), fno ignored, request[0x16] = 0 at 0xC48), CdReadProc@0x7E0 (EE_TransSize = 0 at
++    // 0x838; request+0x14 only tested with &2 at 0x848 and &8 at 0x8AC/0x924/0xAFC), trans_mem_to_ee@0x690 (DMA of
++    // round_up(chunk,16) added to EE_TransSize, returned at 0xC8C; fno=8 returns it at 0x18CC) and
++    // CallCdModule@0x1CEAA0 (fno=7 request: +2 index, +4 LBA + index*ceil(size/0x800), +8 size, +0x10 size, +0x14 = 5).
++    MiniTest::Case("DMC CDMODULE CdReadProc semantics (patch 44)", [](TestCase &tc)
++    {
++        tc.Run("fno=2 mode=1 is a plain EE copy; recv and fno=8 return EE_TransSize", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            t.IsTrue(f.configured, "DMC profile configured");
++            f.request(0x50u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 1u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x2C60u, "recv = EE_TransSize");
++            t.IsTrue(f.equalsDisc(0x8CA050u, 4u * kCdSector, 0x2C60u), "destination equals the image");
++            t.IsTrue(f.untouchedExcept({{0x8CA050u, 0x8CA050u + 0x2C60u}}), "no byte written outside the DMA range");
++            t.Equals(f.fno8().value, 0x2C60u, "fno=8 returns EE_TransSize");
++        });
++
++        tc.Run("fno=2 mode=0 runs the same type-0 copy as mode=1", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x122u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 0u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x2C60u, "recv");
++            t.IsTrue(f.equalsDisc(0x8CA050u, 4u * kCdSector, 0x2C60u), "destination equals the image");
++            t.IsTrue(f.untouchedExcept({{0x8CA050u, 0x8CA050u + 0x2C60u}}), "no write outside the range");
++            t.Equals(f.fno8().value, 0x2C60u, "fno=8");
++            t.IsFalse(f.logged("unsupported"), "mode 0 is not reported as unsupported");
++        });
++
++        tc.Run("fno=7 mode=5 runs the same read as fno=2 and logs its real function number", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            const uint32_t size = 0x3000u;
++            const uint32_t index = 2u;
++            const uint32_t lba = 10u + index * ((size + 0x7FFu) >> 11);
++            f.request(0x111u, static_cast<uint16_t>(index), lba, size, 0x912CB0u, size, 5u);
++            const auto a = f.call(kCdSid, 7u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, size, "recv = EE_TransSize");
++            t.IsTrue(f.equalsDisc(0x912CB0u, lba * kCdSector, size), "destination equals image entry 2");
++            t.IsTrue(f.untouchedExcept({{0x912CB0u, 0x912CB0u + size}}), "no write outside the range");
++            t.Equals(f.fno8().value, size, "fno=8 after fno=7 returns its size");
++            t.IsTrue(f.logged("[CDMODULE] fno=7 resourceId="), "the alias is logged as fno=7, not fno=2");
++        });
++
++        tc.Run("consecutive reads to adjacent destinations: EE_TransSize is the size of the last read", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 0u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x2C60u, "read A");
++            t.Equals(f.fno8().value, 0x2C60u, "fno=8 after A");
++            f.request(0x11u, 0u, 12u, 0x1234u, 0x8CA050u + 0x2C60u, 0u, 1u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x1240u, "read B (DMA rounded to 16)");
++            t.Equals(f.fno8().value, 0x1240u, "fno=8 after B is B only");
++            f.request(0x111u, 1u, 20u, 0x3000u, 0x8CA050u + 0x2C60u + 0x1240u, 0x3000u, 5u);
++            t.Equals(f.call(kCdSid, 7u).value, 0x3000u, "read C (fno=7)");
++            t.Equals(f.fno8().value, 0x3000u, "fno=8 after C");
++            t.IsTrue(f.equalsDisc(0x8CA050u, 4u * kCdSector, 0x2C60u) &&
++                         f.equalsDisc(0x8CA050u + 0x2C60u, 12u * kCdSector, 0x1240u) &&
++                         f.equalsDisc(0x8CA050u + 0x2C60u + 0x1240u, 20u * kCdSector, 0x3000u),
++                     "the three adjacent ranges are intact");
++            t.IsTrue(f.untouchedExcept({{0x8CA050u, 0x8CA050u + 0x2C60u + 0x1240u + 0x3000u}}), "nothing outside");
++        });
++
++        tc.Run("an unaligned size is DMAed rounded to 16 with the image tail bytes and nothing beyond", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x118u, 0u, 12u, 0x1234u, 0x1E00000u, 0u, 1u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x1240u, "recv = round_up(0x1234, 16)");
++            t.IsTrue(f.equalsDisc(0x1E00000u, 12u * kCdSector, 0x1240u), "tail bytes come from the image");
++            t.IsTrue(f.untouchedExcept({{0x1E00000u, 0x1E00000u + 0x1240u}}), "byte 0x1240 and beyond untouched");
++        });
++
++        tc.Run("a valid zero-size read transfers nothing and leaves EE_TransSize = 0", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 1u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x2C60u, "good read first");
++            std::fill(f.host.memory.begin() + 0x8CA050, f.host.memory.begin() + 0x8CA050 + 0x2C60, kCdSentinel);
++            f.request(0x10u, 0u, 4u, 0u, 0x8CA050u, 0u, 0u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "a zero-size read is a completed read");
++            t.Equals(a.value, 0u, "recv = 0");
++            t.IsTrue(f.untouchedExcept({}), "nothing written");
++            t.Equals(f.fno8().value, 0u, "fno=8 = 0, not the previous read's size (0x838)");
++        });
++
++        tc.Run("a parsed but rejected read reports EE_TransSize = 0 and writes nothing", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 1u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x2C60u, "good read first");
++            std::fill(f.host.memory.begin() + 0x8CA050, f.host.memory.begin() + 0x8CA050 + 0x2C60, kCdSentinel);
++            f.request(0x10u, 0u, 4u, 0x800u, 0x8CA050u, 0u, 8u); // mode&8 without &2: not modeled
++            t.IsFalse(f.call(kCdSid, 2u).handled, "mode 8 without &2 stays unsupported");
++            t.IsTrue(f.logged("unsupported fno=2 mode=8"), "rejection names the real function and mode");
++            t.IsTrue(f.untouchedExcept({}), "the rejected read wrote nothing");
++            t.Equals(f.fno8().value, 0u, "fno=8 = 0 after a read that transferred nothing");
++        });
++
++        tc.Run("a malformed request never reaches CdReadProc and keeps the previous EE_TransSize", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 1u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x2C60u, "good read first");
++            t.IsFalse(f.call(kCdSid, 2u, 0x14u).handled, "send shorter than 0x15 bytes is rejected");
++            t.IsFalse(f.rpc(kCdSid, 7u, 0u, 112u).handled, "missing send buffer is rejected");
++            t.Equals(f.fno8().value, 0x2C60u, "EE_TransSize unchanged by malformed requests");
++        });
++
++        tc.Run("invalid destinations and image ranges are rejected without writing guest memory", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x800u, 0u, 0u, 1u);
++            t.IsFalse(f.call(kCdSid, 2u).handled, "destination 0");
++            f.request(0x10u, 0u, 4u, 0x2000u, kCdEeSize - 0x1000u, 0u, 1u);
++            t.IsFalse(f.call(kCdSid, 2u).handled, "destination + size beyond 32 MiB EE RAM");
++            f.request(0x10u, 0u, 63u, 0x2000u, 0x8CA050u, 0u, 0u);
++            t.IsFalse(f.call(kCdSid, 2u).handled, "LBA + size beyond the image");
++            f.request(0x10u, 0u, 63u, 0x2000u, 0x8CA050u, 0x2000u, 5u);
++            t.IsFalse(f.call(kCdSid, 7u).handled, "same through fno=7");
++            t.IsTrue(f.untouchedExcept({}), "no guest byte written by any rejected request");
++        });
++
++        tc.Run("functions without a binding stay on the runtime fallback (fno 3, 5, 6)", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.request(0x10u, 0u, 4u, 0x800u, 0x8CA050u, 0u, 1u);
++            t.IsFalse(f.call(kCdSid, 3u).handled, "fno 3");
++            t.IsFalse(f.call(kCdSid, 5u).handled, "fno 5");
++            t.IsFalse(f.call(kCdSid, 6u).handled, "fno 6");
++            t.IsTrue(f.untouchedExcept({}), "nothing written");
++        });
++
++        tc.Run("default bindings keep the exact supportedMode match and no fno=7 alias", [](TestCase &t)
++        {
++            ps2x::iop::detail::CdModuleBindings bindings;
++            bindings.serviceName = "CDMODULE";
++            bindings.sid = kCdSid;
++            t.Equals(static_cast<uint32_t>(bindings.plainCopySelectBits), 0u, "plainCopySelectBits defaults to 0");
++            t.Equals(bindings.readAliasFunction, 0u, "readAliasFunction defaults to 0");
++            CdModuleFixture f(&bindings);
++            t.IsTrue(f.configured, "service created from default bindings");
++            f.request(0x10u, 0u, 4u, 0x800u, 0x8CA050u, 0u, 0u);
++            t.IsFalse(f.call(kCdSid, 2u).handled, "mode 0 rejected without plainCopySelectBits");
++            f.request(0x10u, 0u, 4u, 0x800u, 0x8CA050u, 0x800u, 5u);
++            t.IsFalse(f.call(kCdSid, 7u).handled, "fno=7 unhandled without readAliasFunction");
++            t.IsTrue(f.untouchedExcept({}), "nothing written by either");
++            f.request(0x10u, 0u, 4u, 0x800u, 0x8CA050u, 0u, 1u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "mode == supportedMode still copies");
++            t.Equals(a.value, 0x800u, "recv");
++        });
++
++        tc.Run("mode=2 block read: EE blocks, IOP header and SPU upload; recv counts EE bytes only", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.writeBlockHeader(true);
++            f.soundInit();
++            f.request(0x56u, 0u, 30u, 8u * kCdSector, 0xB64100u, 0u, 2u);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x1240u + 0x800u, "recv = sum of the rounded type-0 blocks");
++            t.IsTrue(f.equalsDisc(0xB64100u, 31u * kCdSector, 0x1240u) &&
++                         f.equalsDisc(0xB64100u + 0x1240u, 33u * kCdSector, 0x800u),
++                     "EE blocks packed back to back");
++            t.IsTrue(f.untouchedExcept({{0xB64100u, 0xB64100u + 0x1A40u}}), "no EE write outside the EE blocks");
++            t.Equals(f.fno8().value, 0x1A40u, "fno=8 = EE bytes of the block read");
++            t.IsTrue(f.logged("[CDMODULE/mode2:IOP] slot=0") && f.logged("[CDMODULE/mode2:SPU] slot=0 dest=0x40000"),
++                     "the IOP header and SPU upload blocks were applied");
++            t.IsTrue(f.logged("[CDMODULE] fno=2 resourceId=0x56"), "block read logs the real function number");
++        });
++
++        tc.Run("mode=0xA: TsndPortInit for ports 0 and 1 and the slot-0 sound pair skipped (selection bit clear)",
++               [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.writeBlockHeader(true);
++            f.soundInit();
++            f.request(0x1B9u, 0u, 30u, 8u * kCdSector, 0x1095D00u, 0u, 0xAu);
++            const auto a = f.call(kCdSid, 2u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x1A40u, "recv");
++            t.IsTrue(f.untouchedExcept({{0x1095D00u, 0x1095D00u + 0x1A40u}}), "no EE write outside");
++            t.Equals(f.fno8().value, 0x1A40u, "fno=8");
++            t.IsTrue(f.logged("portInit0") && f.logged("portInit1"), "TsndPortInit for ports 0 and 1 (0x8B8-0x8DC)");
++            t.IsTrue(f.logged("skipPair(slot=0)"), "slot-0 pair skipped (0x91C-0x9F4)");
++            t.IsFalse(f.logged("[CDMODULE/mode2:SPU]"), "no SPU upload for a skipped pair");
++        });
++
++        tc.Run("block reads through the fno=7 alias log fno=7", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.writeBlockHeader(false);
++            f.request(0x111u, 0u, 30u, 8u * kCdSector, 0xB64100u, 0u, 2u);
++            t.IsTrue(f.call(kCdSid, 7u).handled, "handled");
++            t.IsTrue(f.logged("[CDMODULE] fno=7 resourceId=0x111"), "success line names fno=7");
++            f.request(0x111u, 0u, 30u, 0x100u, 0xB64100u, 0u, 2u); // smaller than one sector: rejected
++            t.IsFalse(f.call(kCdSid, 7u).handled, "a block read shorter than a sector is rejected");
++            t.IsTrue(f.logged("unsupported fno=7 mode=2"), "the rejection names fno=7");
++        });
++
++        tc.Run("SeReplace returns EE_TransSize of the last EE read and does not modify it", [](TestCase &t)
++        {
++            CdModuleFixture f;
++            f.writeBlockHeader(true);
++            f.soundInit();
++            f.request(0x10u, 0u, 4u, 0x2C60u, 0x8CA050u, 0u, 1u);
++            t.Equals(f.call(kCdSid, 2u).value, 0x2C60u, "EE read before SeReplace");
++            // SeReplaceProc@0x14E4: 0x800-byte table at EE request+0xC, pair u16 at request+2.
++            const uint32_t table = 0x10524D0u;
++            std::vector<uint8_t> entries(kCdSector, 0u);
++            const auto put = [&](size_t i, uint32_t type, uint32_t size, uint32_t slot, uint32_t sector)
++            {
++                std::memcpy(&entries[i * 32u + 0u], &type, 4);
++                std::memcpy(&entries[i * 32u + 4u], &size, 4);
++                std::memcpy(&entries[i * 32u + 8u], &slot, 4);
++                std::memcpy(&entries[i * 32u + 12u], &sector, 4);
++            };
++            put(0u, 1u, 0x40u, 0u, 1u);
++            put(1u, 2u, 0x100u, 0u, 2u);
++            put(2u, 0xFFFFFFFFu, 0u, 0u, 0u);
++            f.host.writeGuest(table, entries.data(), entries.size());
++            std::vector<uint8_t> header(0x40u, 0x22u);
++            const uint32_t vabHeaderOffset = 0x20u;
++            std::memcpy(&header[4], &vabHeaderOffset, 4);
++            f.host.writeGuest(table + kCdSector, header.data(), header.size());
++            std::vector<uint8_t> spu(0x100u, 0x33u);
++            f.host.writeGuest(table + 2u * kCdSector, spu.data(), spu.size());
++            f.request(0u, 0u, 0u, 0u, table, 0u, 0u);
++            const auto a = f.call(kCdSid2, 0x100u);
++            t.IsTrue(a.handled, "handled");
++            t.Equals(a.value, 0x2C60u, "returns EE_TransSize of the last EE read");
++            t.Equals(f.fno8().value, 0x2C60u, "SeReplace does not modify EE_TransSize");
++            t.IsTrue(f.logged("[CDMODULE/SeReplace:SPU] slot=0"), "the type-1/type-2 pair was applied");
++        });
++    });
+ }

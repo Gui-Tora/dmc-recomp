@@ -171,6 +171,10 @@
     {
       "path": "patches/SCHED_PAL_004_video_profile_sched_v2.patch",
       "sha256": "91fa3a7a46205b09808b2d531c2fe8f2305d2de2707c0eb590ebec2b5d87288f"
+    },
+    {
+      "path": "patches/CDMODULE_001_plain_copy_modes_fno7_alias.patch",
+      "sha256": "3cf0b3a99593a7501b60d88a1b160aacfbc32ad55663ecd944a2bb197d8e0537"
     }
   ],
   "patch_identity": {
@@ -179,5 +183,5 @@
     "timestamp": "1700000000 +0000",
     "message": "Apply DMC patchset (see upstream.lock.json: patches[])\n\nGenerated deterministically by scripts/pipeline.py bootstrap. Do not\nedit this commit directly -- edit the source patch file(s) in patches/\nand re-run bootstrap on a fresh vendor checkout instead."
   },
-  "patched_commit": "f03ffbde1ac5719c01baca2952b9fb2232a21db8"
+  "patched_commit": "9864cbd978a9ebbf20f12a6c82ea56495a3fe929"
 }
