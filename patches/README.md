@@ -63,8 +63,8 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y cinco patches actualmente activos (identificadores
-1–42 y 44–46). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
+arriba). Los cuarenta y seis patches actualmente activos (identificadores
+1–42 y 44–47). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
 para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
 identificador menos uno:
 
@@ -1076,3 +1076,27 @@ identificador menos uno:
       (VISUAL_013) divergen igual con y sin el parche.
       Documentación: `VISUAL_012A_vu0_scalevector_f12_scale.md` (este directorio) y
       `analysis/notes/VISUAL_012A_VU0_SCALEVECTOR_LIGHTING.md`.
+
+47. `VISUAL_012B_vu0_r_register_per_vu0.patch` (convención A — companion
+    `VISUAL_012B_vu0_r_register_per_vu0.md`). Recompilador y runtime: registro R de la VU0 con la semántica real y un
+    único R por VU0.
+    - `VRNEXT` avanzaba un xorshift inventado y no escribía `ft`; `VRINIT` lo sembraba con un LCG; R vivía en
+      `R5900Context::vu0_r` (uno por contexto EE). En DMC, `vrnext.x vf5,R` dejaba `vf5.x` sin tocar y `Rand_set*`
+      devolvía basura: faltaban fuego, humo, chispas y polvo.
+    - Ahora: LFSR de 23 bits (x^23 + x^5 + 1, `R = 0x3F800000 | 23 bits`); `VRNEXT` avanza también con `ft = vf0` o
+      máscara vacía y escribe los campos `dest`; `VRGET`, `VRINIT`, `VRXOR`, `CTC2 R` y `CFC2 R` (valor completo) sobre
+      `runtime->vu0().state().r`, el R de la VU0 de cada runtime, compartido por los hilos EE, usado por el modo micro
+      y guardado en la sección CORE. Emitido en línea: ninguna cabecera del código generado cambia.
+    - Semántica de la PR #469 de upstream (abierta) y de la medición en consola del issue #439; donde PCSX2 2.8.2
+      difiere de la consola (intérprete con `ft = vf0`, `CFC2` a 23 bits) se sigue la consola.
+    - Checkpoints: mismo formato; al cargar, un R en el punto fijo (estado 0) se avisa y no se sustituye.
+    - Código generado: cambian solo `Seed_set`, `Rand_set1_1`, `Rand_set0_1`, `Rand_set_sp1_1` y `Rand_set_sp0_1`.
+      **Exige** recompilar `ps2_recomp` (`pipeline.py tools`) y regenerar; ver la ficha.
+    - `ps2xTest`: 12 tests nuevos en `ps2_runtime_expansion_tests.cpp`, 1 sustituido en `code_generator_tests.cpp`, 1
+      adaptado; 4 discriminantes fallan sobre el vendor anterior.
+    - Validación: `patched_commit` `35ecedab` reproducido por `apply_patchset()`; suite con las mismas fallas por
+      nombre que la referencia del 46; en el juego, solo en una compilación de pruebas con GS por GPU y el 43.
+    - Cierra parcialmente VISUAL_013: explosión de la moto, fuego detrás de Trish, haz y tinte naranjas, humo y polvo de
+      la puerta del castillo coinciden con PCSX2 en las escenas probadas.
+      Documentación: `VISUAL_012B_vu0_r_register_per_vu0.md` (este directorio) y
+      `analysis/notes/VISUAL_012B_VU0_R_REGISTER.md`.

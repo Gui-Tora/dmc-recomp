@@ -1,0 +1,715 @@
+diff --git a/ps2xRecomp/src/lib/r5900_decoder.cpp b/ps2xRecomp/src/lib/r5900_decoder.cpp
+index 9e627a3..0fbd68b 100644
+--- a/ps2xRecomp/src/lib/r5900_decoder.cpp
++++ b/ps2xRecomp/src/lib/r5900_decoder.cpp
+@@ -920,8 +920,7 @@ namespace ps2recomp
+                     inst.modificationInfo.modifiesControl = false; /* Reads R, writes VF */
+                     break;
+                 case VU0_S2_VRNEXT:
+-                    inst.modificationInfo.modifiesControl = true; /* Modifies R */
+-                    inst.modificationInfo.modifiesVFR = false;
++                    inst.modificationInfo.modifiesControl = true; /* Modifies R, and writes R to ft (patch 47) */
+                     break;
+                 case VU0_S2_VABS:
+                 case VU0_S2_VMOVE:
+diff --git a/ps2xRecomp/src/lib/vu_translation_helpers.cpp b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+index 6d9cb00..95e5e21 100644
+--- a/ps2xRecomp/src/lib/vu_translation_helpers.cpp
++++ b/ps2xRecomp/src/lib/vu_translation_helpers.cpp
+@@ -186,22 +186,43 @@ namespace ps2recomp
+             vis_reg_idx);
+     }
+ 
++    // Patch 47 (VISUAL_012B): the VU0 R register is a 23-bit LFSR (x^23 + x^5 + 1) kept in the mantissa of a float in
++    // [1, 2). There is one R per VU0, shared by every EE thread (the EE kernel never saves or restores it), so the
++    // generated code uses runtime->vu0().state().r: the R of this runtime's VU0, which the VU0 micro interpreter also
++    // uses and the CORE checkpoint section stores. R5900Context::vu0_r is no longer read or written. Semantics of
++    // PS2Recomp PR #469 and of the retail-console probe in PS2Recomp issue #439 (SCPH-77001): VRNEXT advances R one
++    // step even when ft is vf0 or the dest mask is empty, then writes R to the dest fields of ft; VRINIT, VRXOR and
++    // CTC2 keep 23 bits with the exponent of 1.0; CFC2 returns the full R, as VRGET. Everything is emitted inline: no
++    // header included by the generated files changes.
++    static constexpr const char *kVu0RRef = "uint32_t &vu0R = runtime->vu0().state().r;";
++    static constexpr const char *kVu0RStep =
++        " vu0R = 0x3F800000u | (((vu0R << 1) | (((vu0R >> 4) ^ (vu0R >> 22)) & 1u)) & 0x007FFFFFu);";
++
++    // Writes vu0R to the dest fields of ft; nothing when ft is vf0 (constant) or the dest mask is empty.
++    static std::string writeVu0RToFt(const Instruction &inst)
++    {
++        const uint8_t dest_mask = inst.vectorInfo.vectorField;
++        const uint8_t ft_reg = inst.rt;
++        if (ft_reg == 0 || dest_mask == 0)
++        {
++            return "";
++        }
++        return fmt::format(" ctx->vu0_vf[{0}] = _mm_blendv_ps(ctx->vu0_vf[{0}], _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(vu0R))), _mm_castsi128_ps(_mm_set_epi32({1}, {2}, {3}, {4})));",
++                           ft_reg,
++                           (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0,
++                           (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0);
++    }
++
++    // Raw bits of field fsf of vf[fs].
++    static std::string vu0FieldBits(const Instruction &inst)
++    {
++        return fmt::format("static_cast<uint32_t>(_mm_extract_epi32(_mm_castps_si128(ctx->vu0_vf[{}]), {}))",
++                           inst.rd, inst.vectorInfo.fsf & 0x3);
++    }
++
+     std::string CodeGenerator::translateVU_VRNEXT(const Instruction &inst)
+     {
+-        return fmt::format(
+-            "{{\n"
+-            "    uint32_t r_vals[4];\n"
+-            "    _mm_storeu_si128((__m128i*)r_vals, _mm_castps_si128(ctx->vu0_r));\n"
+-            "\n"
+-            "    // Simple LFSR-based random number generation (PS2-like behavior)\n"
+-            "    uint32_t feedback = r_vals[0] ^ (r_vals[0] << 13) ^ (r_vals[1] >> 19) ^ (r_vals[2] << 7);\n"
+-            "    r_vals[0] = r_vals[1];\n"
+-            "    r_vals[1] = r_vals[2];\n"
+-            "    r_vals[2] = r_vals[3];\n"
+-            "    r_vals[3] = feedback;\n"
+-            "\n"
+-            "    ctx->vu0_r = _mm_castsi128_ps(_mm_loadu_si128((__m128i*)r_vals));\n"
+-            "}}");
++        return std::string("{ ") + kVu0RRef + kVu0RStep + writeVu0RToFt(inst) + " }";
+     }
+ 
+     std::string CodeGenerator::translateVU_VMADD_Field(const Instruction &inst)
+@@ -845,56 +866,25 @@ namespace ps2recomp
+ 
+     std::string CodeGenerator::translateVU_VRGET(const Instruction &inst)
+     {
+-        uint8_t dest_mask = inst.vectorInfo.vectorField;
+-        uint8_t ft_reg = inst.rt;
+-        return fmt::format("{{ __m128 res = ctx->vu0_r; __m128i mask = _mm_set_epi32({}, {}, {}, {}); ctx->vu0_vf[{}] = _mm_blendv_ps(ctx->vu0_vf[{}], res, _mm_castsi128_ps(mask)); }}", (dest_mask & 0x1) ? -1 : 0, (dest_mask & 0x2) ? -1 : 0, (dest_mask & 0x4) ? -1 : 0, (dest_mask & 0x8) ? -1 : 0, ft_reg, ft_reg);
++        // Patch 47: R (unchanged) to the dest fields of ft.
++        const std::string write = writeVu0RToFt(inst);
++        if (write.empty())
++        {
++            return "// VRGET to vf0 or with an empty dest mask: no effect";
++        }
++        return "{ const uint32_t vu0R = runtime->vu0().state().r;" + write + " }";
+     }
+ 
+     std::string CodeGenerator::translateVU_VRINIT(const Instruction &inst)
+     {
+-        uint8_t fs_reg = inst.rd;
+-        uint8_t fsf = inst.vectorInfo.fsf;
+-
+-        return fmt::format(
+-            "{{\n"
+-            "    float src = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{})));\n"
+-            "    uint32_t seed; std::memcpy(&seed, &src, sizeof(seed));\n"
+-            "\n"
+-            "    // PS2 uses a specific LFSR initialization pattern\n"
+-            "    if (seed == 0) seed = 1;\n"
+-            "\n"
+-            "    uint32_t r0 = seed;\n"
+-            "    uint32_t r1 = seed * 0x41C64E6D + 0x3039;\n"
+-            "    uint32_t r2 = r1 * 0x41C64E6D + 0x3039;\n"
+-            "    uint32_t r3 = r2 * 0x41C64E6D + 0x3039;\n"
+-            "\n"
+-            "    ctx->vu0_r = _mm_castsi128_ps(_mm_set_epi32(r3, r2, r1, r0));\n"
+-            "}}",
+-            fs_reg, fs_reg, fsf);
++        // Patch 47: R = 23 bits of fs.fsf with the exponent of 1.0.
++        return std::string("{ ") + kVu0RRef + " vu0R = 0x3F800000u | (" + vu0FieldBits(inst) + " & 0x007FFFFFu); }";
+     }
+ 
+     std::string CodeGenerator::translateVU_VRXOR(const Instruction &inst)
+     {
+-        uint8_t fs_reg = inst.rd;
+-        uint8_t fsf = inst.vectorInfo.fsf;
+-
+-        return fmt::format(
+-            "{{\n"
+-            "    float src = _mm_cvtss_f32(_mm_shuffle_ps(ctx->vu0_vf[{}], ctx->vu0_vf[{}], _MM_SHUFFLE(0,0,0,{})));\n"
+-            "    uint32_t src_bits; std::memcpy(&src_bits, &src, sizeof(src_bits));\n"
+-            "    __m128i r_current = _mm_castps_si128(ctx->vu0_r);\n"
+-            "    __m128i fs_data = _mm_set1_epi32((int)src_bits);\n"
+-            "\n"
+-            "    // XOR the current random value with the data from the VU vector register\n"
+-            "    __m128i xored = _mm_xor_si128(r_current, fs_data);\n"
+-            "\n"
+-            "    // Apply a simple mixing function similar to PS2's LFSR\n"
+-            "    __m128i mixed = _mm_xor_si128(xored, _mm_slli_epi32(xored, 7));\n"
+-            "    mixed = _mm_xor_si128(mixed, _mm_srli_epi32(mixed, 9));\n"
+-            "\n"
+-            "    ctx->vu0_r = _mm_castsi128_ps(mixed);\n"
+-            "}}",
+-            fs_reg, fs_reg, fsf);
++        // Patch 47: R = (R XOR fs.fsf), 23 bits with the exponent of 1.0.
++        return std::string("{ ") + kVu0RRef + " vu0R = 0x3F800000u | ((vu0R ^ " + vu0FieldBits(inst) + ") & 0x007FFFFFu); }";
+     }
+ 
+ }
+diff --git a/ps2xRecomp/src/lib/vu_translator.cpp b/ps2xRecomp/src/lib/vu_translator.cpp
+index 9b9791c..87f2b23 100644
+--- a/ps2xRecomp/src/lib/vu_translator.cpp
++++ b/ps2xRecomp/src/lib/vu_translator.cpp
+@@ -44,7 +44,8 @@ namespace ps2recomp
+             case VU0_CR_CLIP:
+                 return fmt::format("SET_GPR_U32(ctx, {}, ctx->vu0_clip_flags & 0x00FFFFFFu);", rt);
+             case VU0_CR_R:
+-                return fmt::format("SET_GPR_U32(ctx, {}, static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_castps_si128(ctx->vu0_r))));", rt);
++                // Patch 47 (VISUAL_012B): the VU0 state's R, full value (retail console, PS2Recomp #439: CFC2 R = VRGET).
++                return fmt::format("SET_GPR_U32(ctx, {}, runtime->vu0().state().r);", rt);
+             case VU0_CR_I:
+                 return fmt::format("{{ uint32_t bits; std::memcpy(&bits, &ctx->vu0_i, sizeof(bits)); SET_GPR_U32(ctx, {}, bits); }}", rt);
+             case VU0_CR_Q:
+@@ -87,7 +88,8 @@ namespace ps2recomp
+             case VU0_CR_CLIP:
+                 return fmt::format("ctx->vu0_clip_flags = GPR_U32(ctx, {}) & 0x00FFFFFFu;", rt);
+             case VU0_CR_R:
+-                return fmt::format("ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(GPR_U32(ctx, {}))));", rt);
++                // Patch 47 (VISUAL_012B): the VU0 state's R, 23 bits with the exponent of 1.0.
++                return fmt::format("runtime->vu0().state().r = 0x3F800000u | (GPR_U32(ctx, {}) & 0x007FFFFFu);", rt);
+             case VU0_CR_I:
+                 return fmt::format("{{ uint32_t tmp = GPR_U32(ctx, {}); std::memcpy(&ctx->vu0_i, &tmp, sizeof(tmp)); }}", rt);
+             case VU0_CR_Q:
+diff --git a/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp b/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
+index 64fc4ac..d147a72 100644
+--- a/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
++++ b/ps2xRuntime/src/lib/checkpoint/checkpoint_sections.cpp
+@@ -9,6 +9,8 @@
+ #include "runtime/checkpoint/checkpoint.h"
+ #include "runtime/checkpoint/checkpoint_probes.h"
+ 
++#include <cstdio>
++
+ #include "ps2_runtime.h"
+ #include "runtime/ee_scheduler.h"
+ #include "../Kernel/sched_vblank_profile.h"
+@@ -362,6 +364,13 @@ namespace ps2x::checkpoint
+             return CheckpointError::failure("CORE: truncated R5900 context");
+         if (!readVu1State(r, runtime.m_vu0.state()))
+             return CheckpointError::failure("CORE: truncated VU0 state");
++        // Patch 47 (VISUAL_012B): R lives only in the VU0 state. A zero mantissa is the LFSR's fixed point: VRNEXT keeps
++        // returning 1.0 until the guest reseeds R. Checkpoints written while R was kept per EE context carry that value
++        // instead of the real R. It is reported here and never replaced.
++        if ((runtime.m_vu0.state().r & 0x007FFFFFu) == 0u)
++            std::fprintf(stderr, "[CKPT:LOAD] VU0 R=0x%08X is the LFSR fixed point (state 0): VRNEXT returns 1.0 until the guest "
++                                 "reseeds R (VRINIT/VRXOR/CTC2); checkpoints written while R was kept per EE context do not hold the real R\n",
++                         runtime.m_vu0.state().r);
+         if (!readVu1State(r, runtime.m_vu1.state()))
+             return CheckpointError::failure("CORE: truncated VU1 state");
+         if (!r.atEnd())
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 3c80e7c..868bdaf 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -248,13 +248,17 @@ namespace
+         ctx->vu0_mac_flags = 0;
+         ctx->vu0_status = 0;
+         ctx->vu0_q = 1.0f;
+-        ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x3F800000));
+         ctx->vu0_vpu_stat = 0;
+         ctx->vu0_vpu_stat2 = 0;
+     }
+ 
++    // Patch 47 (VISUAL_012B): R is not part of the EE context. There is one R per VU0, shared by every EE thread, and
++    // it lives only in the VU0 state (PS2Runtime::m_vu0.state().r), which the generated VRNEXT/VRGET/VRINIT/VRXOR and
++    // CFC2/CTC2 R use too; the copies between an EE context and the VU0 state keep it where it is.
++    // R5900Context::vu0_r stays in the structure (and in the CORE checkpoint layout) but is not used.
+     void copyVu0ContextToState(const R5900Context *ctx, VU1State &state)
+     {
++        const uint32_t r = state.r;
+         std::memset(&state, 0, sizeof(state));
+ 
+         for (uint32_t i = 0; i < 32u; ++i)
+@@ -270,9 +274,7 @@ namespace
+         state.q = ctx->vu0_q;
+         state.p = ctx->vu0_p;
+         state.i = ctx->vu0_i;
+-        alignas(16) uint32_t rWords[4]{};
+-        _mm_storeu_si128(reinterpret_cast<__m128i *>(rWords), _mm_castps_si128(ctx->vu0_r));
+-        state.r = 0x3F800000u | (rWords[0] & 0x007FFFFFu);
++        state.r = r;
+         state.pc = ctx->vu0_pc;
+         state.mac = ctx->vu0_mac_flags;
+         state.clip = ctx->vu0_clip_flags;
+@@ -303,7 +305,6 @@ namespace
+         ctx->vu0_q = state.q;
+         ctx->vu0_p = state.p;
+         ctx->vu0_i = state.i;
+-        ctx->vu0_r = _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(state.r)));
+         ctx->vu0_mac_flags = state.mac;
+         ctx->vu0_clip_flags = state.clip;
+         ctx->vu0_clip_flags2 = state.clip;
+@@ -1470,7 +1471,9 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
+         return;
+     }
+ 
++    const uint32_t r = m_vu0.state().r; // patch 47: reset() would put R back in state 0
+     m_vu0.reset();
++    m_vu0.state().r = r;
+     copyVu0ContextToState(ctx, m_vu0.state());
+     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
+                   vu0Data, PS2_VU0_DATA_SIZE,
+diff --git a/ps2xTest/include/vu0_r_emitted_code.h b/ps2xTest/include/vu0_r_emitted_code.h
+new file mode 100644
+index 0000000..f3f3566
+--- /dev/null
++++ b/ps2xTest/include/vu0_r_emitted_code.h
+@@ -0,0 +1,68 @@
++#pragma once
++// Patch 47 (VISUAL_012B): the statements the code generator emits for the VU0 R register instructions (VRNEXT, VRGET,
++// VRINIT, VRXOR and CFC2/CTC2 on R), written once as macros. code_generator_tests.cpp checks the generator output
++// against them token for token (whitespace ignored) and ps2_runtime_expansion_tests.cpp executes exactly that code, so
++// the semantic tests run the generated statements themselves. They expect `PS2Runtime *runtime` and
++// `R5900Context *ctx` in scope, as every generated function has.
++#include <algorithm>
++#include <bitset>
++#include <cctype>
++#include <cstdint>
++#include <string>
++#include <immintrin.h>
++
++#define PS2X_TEST_STR_(...) #__VA_ARGS__
++#define PS2X_TEST_STR(...) PS2X_TEST_STR_(__VA_ARGS__)
++
++// vrnext.x vf5, R (the only VRNEXT form of Devil May Cry SLES_503.58, in its Rand_set* functions)
++#define VU0R_EMIT_VRNEXT_X_VF5 { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | (((vu0R << 1) | (((vu0R >> 4) ^ (vu0R >> 22)) & 1u)) & 0x007FFFFFu); ctx->vu0_vf[5] = _mm_blendv_ps(ctx->vu0_vf[5], _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(vu0R))), _mm_castsi128_ps(_mm_set_epi32(0, 0, 0, -1))); }
++// vrnext.xyzw vf0, R and vrnext vf2, R with an empty dest mask: R advances and nothing is written
++#define VU0R_EMIT_VRNEXT_NO_WRITE { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | (((vu0R << 1) | (((vu0R >> 4) ^ (vu0R >> 22)) & 1u)) & 0x007FFFFFu); }
++// vrnext.xz vf3, R
++#define VU0R_EMIT_VRNEXT_XZ_VF3 { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | (((vu0R << 1) | (((vu0R >> 4) ^ (vu0R >> 22)) & 1u)) & 0x007FFFFFu); ctx->vu0_vf[3] = _mm_blendv_ps(ctx->vu0_vf[3], _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(vu0R))), _mm_castsi128_ps(_mm_set_epi32(0, -1, 0, -1))); }
++// vrget.yw vf6, R
++#define VU0R_EMIT_VRGET_YW_VF6 { const uint32_t vu0R = runtime->vu0().state().r; ctx->vu0_vf[6] = _mm_blendv_ps(ctx->vu0_vf[6], _mm_castsi128_ps(_mm_set1_epi32(static_cast<int32_t>(vu0R))), _mm_castsi128_ps(_mm_set_epi32(-1, 0, -1, 0))); }
++// vrinit R, vf4y
++#define VU0R_EMIT_VRINIT_VF4Y { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | (static_cast<uint32_t>(_mm_extract_epi32(_mm_castps_si128(ctx->vu0_vf[4]), 1)) & 0x007FFFFFu); }
++// vrinit R, vf5x (Devil May Cry's Seed_set)
++#define VU0R_EMIT_VRINIT_VF5X { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | (static_cast<uint32_t>(_mm_extract_epi32(_mm_castps_si128(ctx->vu0_vf[5]), 0)) & 0x007FFFFFu); }
++// vrxor R, vf7w
++#define VU0R_EMIT_VRXOR_VF7W { uint32_t &vu0R = runtime->vu0().state().r; vu0R = 0x3F800000u | ((vu0R ^ static_cast<uint32_t>(_mm_extract_epi32(_mm_castps_si128(ctx->vu0_vf[7]), 3))) & 0x007FFFFFu); }
++// cfc2 $2, vi20 (R) and ctc2 $3, vi20 (R)
++#define VU0R_EMIT_CFC2_R_TO_GPR2 SET_GPR_U32(ctx, 2, runtime->vu0().state().r);
++#define VU0R_EMIT_CTC2_GPR3_TO_R runtime->vu0().state().r = 0x3F800000u | (GPR_U32(ctx, 3) & 0x007FFFFFu);
++
++namespace vu0r_test
++{
++    inline std::string squash(std::string s)
++    {
++        s.erase(std::remove_if(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c) != 0; }), s.end());
++        return s;
++    }
++
++    inline uint32_t value(uint32_t bits) { return 0x3F800000u | (bits & 0x007FFFFFu); }
++
++    // Independent reference model, written differently from the generated expression: the LFSR as an explicit
++    // 23-bit array, Fibonacci form of x^23 + x^5 + 1 (the new bit 0 is bit 4 XOR bit 22 taken before the shift).
++    inline uint32_t refNext(uint32_t r)
++    {
++        std::bitset<23> b(r & 0x007FFFFFu);
++        const bool newBit = b[4] != b[22];
++        b <<= 1;
++        b[0] = newBit;
++        return 0x3F800000u | static_cast<uint32_t>(b.to_ulong());
++    }
++
++    inline uint32_t lane(__m128 v, int i)
++    {
++        alignas(16) uint32_t w[4];
++        _mm_store_si128(reinterpret_cast<__m128i *>(w), _mm_castps_si128(v));
++        return w[i & 3];
++    }
++
++    inline __m128 words(uint32_t x, uint32_t y, uint32_t z, uint32_t w)
++    {
++        return _mm_castsi128_ps(_mm_set_epi32(static_cast<int32_t>(w), static_cast<int32_t>(z),
++                                              static_cast<int32_t>(y), static_cast<int32_t>(x)));
++    }
++}
+diff --git a/ps2xTest/src/code_generator_tests.cpp b/ps2xTest/src/code_generator_tests.cpp
+index afbf324..176749a 100644
+--- a/ps2xTest/src/code_generator_tests.cpp
++++ b/ps2xTest/src/code_generator_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "ps2recomp/ps2_recompiler.h"
+ #include "ps2recomp/r5900_decoder.h"
+ #include "ps2recomp/types.h"
++#include "vu0_r_emitted_code.h"
+ #include <filesystem>
+ #include <fstream>
+ #include <regex>
+@@ -2004,33 +2005,67 @@ void register_code_generator_tests()
+                      "jalr fallback should not dispatch directly to tail-jump delay slot");
+         });
+ 
+-        tc.Run("VU random helpers emit line comments on separate lines", [](TestCase &t) {
++        tc.Run("VU0 R register instructions use the runtime's VU0 R", [](TestCase &t) {
++            // Patch 47 (VISUAL_012B): exact statements (vu0_r_emitted_code.h, executed by the VU0 R tests of
++            // ps2_runtime_expansion_tests.cpp); whitespace is ignored.
+             CodeGenerator gen({}, {});
+-
+-            Instruction inst{};
+-            inst.rd = 7;
+-            inst.vectorInfo.fsf = 2;
+-
+-            std::string vrnext = gen.translateVU_VRNEXT(inst);
+-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRNEXT", vrnext);
+-            t.IsTrue(vrnext.find("// Simple LFSR-based random number generation (PS2-like behavior)\n"
+-                                 "    uint32_t feedback") != std::string::npos,
+-                     "VRNEXT should place the generated line comment on its own line");
+-
+-            std::string vrinit = gen.translateVU_VRINIT(inst);
+-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRINIT", vrinit);
+-            t.IsTrue(vrinit.find("// PS2 uses a specific LFSR initialization pattern\n"
+-                                 "    if (seed == 0) seed = 1;") != std::string::npos,
+-                     "VRINIT should place the generated line comment on its own line");
+-
+-            std::string vrxor = gen.translateVU_VRXOR(inst);
+-            printGeneratedCode("VU random helpers emit line comments on separate lines - VRXOR", vrxor);
+-            t.IsTrue(vrxor.find("// XOR the current random value with the data from the VU vector register\n"
+-                                "    __m128i xored") != std::string::npos,
+-                     "VRXOR should keep the XOR comment on its own line");
+-            t.IsTrue(vrxor.find("// Apply a simple mixing function similar to PS2's LFSR\n"
+-                                "    __m128i mixed") != std::string::npos,
+-                     "VRXOR should keep the LFSR comment on its own line");
++            auto vu = [](uint8_t fs, uint8_t ft, uint8_t dest, uint8_t fsf) {
++                Instruction inst{};
++                inst.rd = fs;
++                inst.rt = ft;
++                inst.vectorInfo.vectorField = dest;
++                inst.vectorInfo.fsf = fsf;
++                return inst;
++            };
++            std::vector<std::string> all;
++            auto same = [&](const std::string &got, const char *want, const char *what) {
++                printGeneratedCode(std::string("VU0 R - ") + what, got);
++                t.Equals(vu0r_test::squash(got), vu0r_test::squash(want), what);
++                all.push_back(got);
++            };
++            same(gen.translateVU_VRNEXT(vu(0, 5, 0x8, 0)), PS2X_TEST_STR(VU0R_EMIT_VRNEXT_X_VF5), "vrnext.x vf5 advances R and writes vf5.x");
++            same(gen.translateVU_VRNEXT(vu(0, 0, 0xF, 0)), PS2X_TEST_STR(VU0R_EMIT_VRNEXT_NO_WRITE), "vrnext.xyzw vf0 advances R and never writes vf0");
++            same(gen.translateVU_VRNEXT(vu(0, 2, 0x0, 0)), PS2X_TEST_STR(VU0R_EMIT_VRNEXT_NO_WRITE), "vrnext with an empty dest mask advances R only");
++            same(gen.translateVU_VRNEXT(vu(0, 3, 0xA, 0)), PS2X_TEST_STR(VU0R_EMIT_VRNEXT_XZ_VF3), "vrnext.xz vf3 writes x and z");
++            same(gen.translateVU_VRGET(vu(0, 6, 0x5, 0)), PS2X_TEST_STR(VU0R_EMIT_VRGET_YW_VF6), "vrget.yw vf6 copies R without advancing it");
++            same(gen.translateVU_VRINIT(vu(4, 0, 0x0, 1)), PS2X_TEST_STR(VU0R_EMIT_VRINIT_VF4Y), "vrinit R, vf4y");
++            same(gen.translateVU_VRINIT(vu(5, 0, 0x0, 0)), PS2X_TEST_STR(VU0R_EMIT_VRINIT_VF5X), "vrinit R, vf5x");
++            same(gen.translateVU_VRXOR(vu(7, 0, 0x0, 3)), PS2X_TEST_STR(VU0R_EMIT_VRXOR_VF7W), "vrxor R, vf7w");
++
++            const std::string vrgetVf0 = gen.translateVU_VRGET(vu(0, 0, 0xF, 0));
++            t.IsTrue(vrgetVf0.find("vu0_vf[0]") == std::string::npos, "vrget to vf0 never writes vf0");
++            t.IsTrue(vrgetVf0.find("vu0R =") == std::string::npos, "vrget does not advance R");
++            all.push_back(vrgetVf0);
++
++            Instruction cfc2{};
++            cfc2.opcode = OPCODE_COP2;
++            cfc2.rs = COP2_CFC2;
++            cfc2.rt = 2;
++            cfc2.rd = VU0_CR_R;
++            const std::string cfc2Code = gen.translateInstruction(cfc2);
++            printGeneratedCode("VU0 R - cfc2 R", cfc2Code);
++            t.IsTrue(vu0r_test::squash(cfc2Code).find(vu0r_test::squash(PS2X_TEST_STR(VU0R_EMIT_CFC2_R_TO_GPR2))) != std::string::npos,
++                     "cfc2 R returns the full R, as VRGET (retail console)");
++            all.push_back(cfc2Code);
++
++            Instruction ctc2{};
++            ctc2.opcode = OPCODE_COP2;
++            ctc2.rs = COP2_CTC2;
++            ctc2.rt = 3;
++            ctc2.rd = VU0_CR_R;
++            const std::string ctc2Code = gen.translateInstruction(ctc2);
++            printGeneratedCode("VU0 R - ctc2 R", ctc2Code);
++            t.IsTrue(vu0r_test::squash(ctc2Code).find(vu0r_test::squash(PS2X_TEST_STR(VU0R_EMIT_CTC2_GPR3_TO_R))) != std::string::npos,
++                     "ctc2 R keeps 23 bits with the exponent of 1.0");
++            all.push_back(ctc2Code);
++
++            Instruction fbrst = ctc2;
++            fbrst.rd = VU0_CR_FBRST;
++            t.IsTrue(gen.translateInstruction(fbrst).find("vu0().state().r") == std::string::npos,
++                     "ctc2 FBRST (VU0 reset request) does not touch R");
++
++            for (const std::string &code : all)
++                t.IsTrue(code.find("vu0_r") == std::string::npos, "R code never uses the EE context's vu0_r: " + code);
+         });
+ 
+         tc.Run("resolveStubTarget allows leading underscore alias", [](TestCase &t) {
+diff --git a/ps2xTest/src/ps2_runtime_expansion_tests.cpp b/ps2xTest/src/ps2_runtime_expansion_tests.cpp
+index 51170bc..c6ab02f 100644
+--- a/ps2xTest/src/ps2_runtime_expansion_tests.cpp
++++ b/ps2xTest/src/ps2_runtime_expansion_tests.cpp
+@@ -17,6 +17,7 @@
+ #include "Stubs/GS.h"
+ #include "Stubs/VU.h"
+ #include "runtime/checkpoint/checkpoint.h"
++#include "vu0_r_emitted_code.h"
+ 
+ #include <array>
+ #include <atomic>
+@@ -1313,21 +1314,271 @@ void register_ps2_runtime_expansion_tests()
+                 (((seed << 1) ^ x ^ y) & 0x007FFFFFu) | 0x3F800000u;
+             R5900Context ctx{};
+                 R5900Context *c = &ctx;
+-            ctx.vu0_r = _mm_castsi128_ps(
+-                _mm_set1_epi32(static_cast<int32_t>(seed)));
++            // Patch 47 (VISUAL_012B): R lives in the VU0 state, not in the EE context.
++            runtime.vu0().state().r = seed;
++            ctx.vu0_r = _mm_castsi128_ps(_mm_set1_epi32(0x12345678));
+             runtime.executeVU0Microprogram(runtime.memory().getRDRAM(), &ctx, 0u);
+ 
+             alignas(16) uint32_t rWords[4]{};
+             _mm_storeu_si128(reinterpret_cast<__m128i *>(rWords),
+                              _mm_castps_si128(ctx.vu0_r));
+-            t.Equals(rWords[0], expected, "VU0 micro RNG should advance the imported R seed");
+-            t.Equals(rWords[1], expected, "VU0 R should remain replicated for macro-mode access");
++            t.Equals(runtime.vu0().state().r, expected, "VU0 micro RNG should advance the VU0 R");
++            t.Equals(rWords[0], 0x12345678u, "the EE context's vu0_r is neither a source nor a copy of R");
+             alignas(16) uint32_t vf1Words[4]{};
+             _mm_storeu_si128(reinterpret_cast<__m128i *>(vf1Words),
+                              _mm_castps_si128(ctx.vu0_vf[1]));
+             t.Equals(vf1Words[0], expected, "RNEXT should expose the same R value through VF1.x");
+         });
+ 
++        // Patch 47 (VISUAL_012B): VU0 R register. The statements executed below are the generated ones
++        // (vu0_r_emitted_code.h, checked against the generator in code_generator_tests.cpp). Expected values come from
++        // the retail-console probe of PS2Recomp issue #439 (SCPH-77001) where it exists, otherwise from the independent
++        // bit-array model vu0r_test::refNext and the definitions R = 0x3F800000 | 23 bits.
++        tc.Run("VU0 R: VRNEXT matches the retail console and writes only ft.x", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            ctx->vu0_vf[5] = vu0r_test::words(0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u);
++            runtime->vu0().state().r = 0x3FAD0015u;
++            VU0R_EMIT_VRNEXT_X_VF5
++            t.Equals(runtime->vu0().state().r, 0x3FDA002Bu, "R 0x3FAD0015 -> 0x3FDA002B (SCPH-77001, #439)");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), 0x3FDA002Bu, "vf5.x receives the new R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 1), 0x22222222u, "vf5.y is not written");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 2), 0x33333333u, "vf5.z is not written");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 3), 0x44444444u, "vf5.w is not written");
++            runtime->vu0().state().r = 0x3FC00001u;
++            VU0R_EMIT_VRNEXT_X_VF5
++            t.Equals(runtime->vu0().state().r, 0x3F800003u, "R 0x3FC00001 -> 0x3F800003 (SCPH-77001, #439)");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), 0x3F800003u, "vf5.x receives the new R");
++        });
++
++        tc.Run("VU0 R: VRNEXT to vf0 or with an empty dest mask advances R and writes nothing", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            ctx->vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
++            ctx->vu0_vf[2] = vu0r_test::words(0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u);
++            runtime->vu0().state().r = 0x3FAD0015u;
++            VU0R_EMIT_VRNEXT_NO_WRITE
++            t.Equals(runtime->vu0().state().r, 0x3FDA002Bu, "vrnext.xyzw vf0 advances R (retail console, #439)");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[0], 3), 0x3F800000u, "vf0.w stays 1.0");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[0], 0), 0u, "vf0.x stays 0");
++            VU0R_EMIT_VRNEXT_NO_WRITE
++            t.Equals(runtime->vu0().state().r, vu0r_test::refNext(0x3FDA002Bu), "an empty dest mask (0x4A02043C) advances R too");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[2], 0), 0x11111111u, "nothing is written with an empty dest mask");
++        });
++
++        tc.Run("VU0 R: VRNEXT.xz writes only x and z, VRGET.yw copies R without advancing it", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            ctx->vu0_vf[3] = vu0r_test::words(0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u);
++            ctx->vu0_vf[6] = vu0r_test::words(0x55555555u, 0x66666666u, 0x77777777u, 0x88888888u);
++            runtime->vu0().state().r = 0x3FAD0015u;
++            VU0R_EMIT_VRNEXT_XZ_VF3
++            const uint32_t r1 = runtime->vu0().state().r;
++            t.Equals(r1, 0x3FDA002Bu, "R advances one step");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[3], 0), r1, "vf3.x = R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[3], 1), 0x22222222u, "vf3.y kept");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[3], 2), r1, "vf3.z = R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[3], 3), 0x44444444u, "vf3.w kept");
++            VU0R_EMIT_VRGET_YW_VF6
++            t.Equals(runtime->vu0().state().r, r1, "VRGET does not advance R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[6], 0), 0x55555555u, "vf6.x kept");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[6], 1), r1, "vf6.y = R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[6], 2), 0x77777777u, "vf6.z kept");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[6], 3), r1, "vf6.w = R");
++        });
++
++        tc.Run("VU0 R: VRINIT and VRXOR keep 23 bits with the exponent of 1.0", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            ctx->vu0_vf[4] = vu0r_test::words(0xFFFFFFFFu, 0x12345678u, 0xFFFFFFFFu, 0xFFFFFFFFu);
++            VU0R_EMIT_VRINIT_VF4Y
++            t.Equals(runtime->vu0().state().r, 0x3FB45678u, "VRINIT R, vf4y: 0x3F800000 | (0x12345678 & 0x7FFFFF)");
++            ctx->vu0_vf[5] = vu0r_test::words(0x3E989375u, 0u, 0u, 0u);
++            VU0R_EMIT_VRINIT_VF5X
++            t.Equals(runtime->vu0().state().r, 0x3F989375u, "Seed_set's VRINIT of 0x3E989375 gives 0x3F989375");
++            runtime->vu0().state().r = 0x3FAD0015u;
++            ctx->vu0_vf[7] = vu0r_test::words(0u, 0u, 0u, 0x00FF00FFu);
++            VU0R_EMIT_VRXOR_VF7W
++            t.Equals(runtime->vu0().state().r, 0x3FD200EAu, "VRXOR R, vf7w: 0x3F800000 | ((R ^ 0x00FF00FF) & 0x7FFFFF)");
++        });
++
++        tc.Run("VU0 R: a zero mantissa is the LFSR fixed point", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            ctx->vu0_vf[5] = vu0r_test::words(0x40000000u, 0u, 0u, 0u);
++            VU0R_EMIT_VRINIT_VF5X
++            t.Equals(runtime->vu0().state().r, 0x3F800000u, "2.0f has a zero mantissa: R = 0x3F800000 (state 0)");
++            VU0R_EMIT_VRNEXT_X_VF5
++            VU0R_EMIT_VRNEXT_X_VF5
++            t.Equals(runtime->vu0().state().r, 0x3F800000u, "state 0 never leaves itself");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), 0x3F800000u, "VRNEXT returns 1.0 from state 0");
++        });
++
++        tc.Run("VU0 R: CTC2 forms R and CFC2 returns the full R, as VRGET", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            SET_GPR_U32(ctx, 3, 0x12345678u);
++            VU0R_EMIT_CTC2_GPR3_TO_R
++            t.Equals(runtime->vu0().state().r, 0x3FB45678u, "CTC2 R keeps 23 bits with the exponent of 1.0");
++            VU0R_EMIT_CFC2_R_TO_GPR2
++            t.Equals(static_cast<uint32_t>(GPR_U32(ctx, 2)), 0x3FB45678u, "CFC2 R returns the full value (retail console, #439)");
++            runtime->vu0().state().r = 0x3FAD0015u;
++            VU0R_EMIT_VRNEXT_NO_WRITE
++            VU0R_EMIT_CFC2_R_TO_GPR2
++            t.Equals(static_cast<uint32_t>(GPR_U32(ctx, 2)), 0x3FDA002Bu, "VRNEXT then CFC2 R: 0x3FDA002B, not 23 bits");
++        });
++
++        tc.Run("VU0 R: consecutive VRNEXT follow the independent model and the period is 2^23-1", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            runtime->vu0().state().r = 0x3F989375u;
++            uint32_t ref = 0x3F989375u;
++            uint32_t mismatches = 0u;
++            for (int i = 0; i < 4096; ++i)
++            {
++                VU0R_EMIT_VRNEXT_X_VF5
++                ref = vu0r_test::refNext(ref);
++                mismatches += (runtime->vu0().state().r == ref && vu0r_test::lane(ctx->vu0_vf[5], 0) == ref) ? 0u : 1u;
++            }
++            t.Equals(mismatches, 0u, "4096 steps from 0x3F989375 match the bit-array model (R and vf5.x)");
++            runtime->vu0().state().r = 0x3F989375u;
++            VU0R_EMIT_VRNEXT_X_VF5
++            t.Equals(runtime->vu0().state().r, 0x3FB126EBu, "first step from the Game_init seed");
++            runtime->vu0().state().r = 0x3F989375u;
++            uint32_t steps = 0u;
++            do
++            {
++                VU0R_EMIT_VRNEXT_NO_WRITE
++                ++steps;
++            } while (runtime->vu0().state().r != 0x3F989375u && steps < 0x00800000u);
++            t.Equals(steps, 0x007FFFFFu, "x^23 + x^5 + 1 is primitive: the sequence returns after exactly 2^23-1 steps");
++        });
++
++        tc.Run("VU0 R: one R for every EE context of a runtime", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            R5900Context a{}, b{};
++            const __m128 sentinel = vu0r_test::words(0x12345678u, 0x12345678u, 0x12345678u, 0x12345678u);
++            a.vu0_r = sentinel;
++            b.vu0_r = _mm_setzero_ps();
++            runtime->vu0().state().r = 0x3F989375u;
++            uint32_t ref = 0x3F989375u;
++            uint32_t mismatches = 0u;
++            for (int i = 0; i < 64; ++i)
++            {
++                R5900Context *ctx = (i & 1) ? &b : &a;
++                VU0R_EMIT_VRNEXT_X_VF5
++                ref = vu0r_test::refNext(ref);
++                mismatches += vu0r_test::lane(ctx->vu0_vf[5], 0) == ref ? 0u : 1u;
++            }
++            t.Equals(mismatches, 0u, "alternating EE contexts continue one sequence");
++            t.Equals(vu0r_test::lane(a.vu0_r, 0), 0x12345678u, "the EE context's vu0_r is neither read nor written");
++            t.Equals(vu0r_test::lane(b.vu0_r, 0), 0u, "a context whose vu0_r is 0 (new thread) does not fall into state 0");
++        });
++
++        tc.Run("VU0 R: each runtime instance has its own VU0 R", [](TestCase &t)
++        {
++            PS2Runtime first, second;
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            first.vu0().state().r = 0x3FAD0015u;
++            {
++                PS2Runtime *runtime = &first;
++                VU0R_EMIT_VRNEXT_X_VF5
++            }
++            t.Equals(first.vu0().state().r, 0x3FDA002Bu, "the first runtime advances");
++            t.Equals(second.vu0().state().r, 0x3F800000u, "the second runtime keeps its own R");
++            {
++                PS2Runtime *runtime = &second;
++                VU0R_EMIT_VRNEXT_X_VF5
++            }
++            t.Equals(second.vu0().state().r, 0x3F800000u, "state 0 in the second runtime");
++            t.Equals(first.vu0().state().r, 0x3FDA002Bu, "the first runtime is not affected");
++        });
++
++        tc.Run("VU0 R: power-on value is state 0 and VU0 microprograms keep R", [](TestCase &t)
++        {
++            PS2Runtime runtime;
++            t.Equals(runtime.vu0().state().r, 0x3F800000u, "a new runtime starts in state 0 (the EE kernel's VU0 reset)");
++            t.IsTrue(runtime.memory().initialize(), "PS2Memory initialize should succeed");
++            t.IsTrue(runtime.syncCoreSubsystems(), "runtime core subsystems should bind");
++            t.Equals(runtime.vu0().state().r, 0x3F800000u, "still state 0 after binding");
++
++            uint8_t *const code = runtime.memory().getVU0Code();
++            std::memset(code, 0, PS2_VU0_CODE_SIZE);
++            constexpr uint32_t kVuUpperNop = 0x000002FFu;
++            constexpr uint32_t kVuUpperEndNop = 0x400002FFu;
++            writeVuInstructionPair(code, 0u, 0u, kVuUpperEndNop);
++            writeVuInstructionPair(code, 8u, 0u, kVuUpperNop);
++            R5900Context ctx{};
++            ctx.vu0_r = vu0r_test::words(0x12345678u, 0x12345678u, 0x12345678u, 0x12345678u);
++            runtime.vu0().state().r = 0x3FDA002Bu;
++            runtime.executeVU0Microprogram(runtime.memory().getRDRAM(), &ctx, 0u);
++            t.Equals(runtime.vu0().state().r, 0x3FDA002Bu, "a microprogram that does not use R keeps it (no reset to state 0)");
++            t.Equals(vu0r_test::lane(ctx.vu0_r, 0), 0x12345678u, "the EE context's vu0_r is not imported or exported");
++        });
++
++        tc.Run("VU0 R: macro and micro mode share R", [](TestCase &t)
++        {
++            PS2Runtime rt;
++            PS2Runtime *runtime = &rt;
++            t.IsTrue(rt.memory().initialize(), "PS2Memory initialize should succeed");
++            t.IsTrue(rt.syncCoreSubsystems(), "runtime core subsystems should bind");
++            uint8_t *const code = rt.memory().getVU0Code();
++            std::memset(code, 0, PS2_VU0_CODE_SIZE);
++            constexpr uint32_t kVuUpperNop = 0x000002FFu;
++            constexpr uint32_t kVuUpperEndNop = 0x400002FFu;
++            writeVuInstructionPair(code, 0u, makeVuLowerSpecial(0x40u, 0u, 1u, 0x8u), kVuUpperEndNop); // RNEXT.x vf1
++            writeVuInstructionPair(code, 8u, 0u, kVuUpperNop);
++            R5900Context c{};
++            R5900Context *ctx = &c;
++            rt.vu0().state().r = 0x3F989375u;
++            VU0R_EMIT_VRNEXT_X_VF5 // macro mode
++            const uint32_t r1 = vu0r_test::refNext(0x3F989375u);
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), r1, "macro VRNEXT: first step");
++            rt.executeVU0Microprogram(rt.memory().getRDRAM(), ctx, 0u); // micro mode
++            const uint32_t r2 = vu0r_test::refNext(r1);
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[1], 0), r2, "micro RNEXT continues from the macro R");
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), r1, "vf5 survives the microprogram");
++            VU0R_EMIT_VRGET_YW_VF6 // macro mode again
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[6], 1), r2, "macro VRGET sees the R left by micro mode");
++            VU0R_EMIT_VRNEXT_X_VF5
++            t.Equals(vu0r_test::lane(ctx->vu0_vf[5], 0), vu0r_test::refNext(r2), "macro VRNEXT continues after micro mode");
++        });
++
++        tc.Run("VU0 R: the CORE checkpoint section carries R", [](TestCase &t)
++        {
++            PS2Runtime saved, restored;
++            saved.vu0().state().r = 0x3FDA002Bu;
++            restored.vu0().state().r = 0x3F800000u;
++            const std::vector<uint8_t> core = ps2x::checkpoint::CheckpointManager::serializeCore(saved);
++            const ps2x::checkpoint::CheckpointError err = ps2x::checkpoint::CheckpointManager::deserializeCore(restored, core);
++            t.IsTrue(err.ok, "CORE deserializes");
++            t.Equals(restored.vu0().state().r, 0x3FDA002Bu, "R is restored from the VU0 state of CORE");
++        });
++
+         tc.Run("VU0 direct MicroMem writes invalidate the fixed decode cache", [](TestCase &t)
+         {
+             PS2Runtime runtime;
