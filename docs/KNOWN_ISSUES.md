@@ -1,0 +1,89 @@
+# Known issues
+
+State of `master` at `fed3860`. **The game is not playable.** Problems of VU1 itself are in
+[vu1/VU1_KNOWN_LIMITATIONS.md](vu1/VU1_KNOWN_LIMITATIONS.md).
+
+## Defects with a fix that is not published yet
+
+These defects are present in `master`. Fixes have been written and tested locally, and are waiting for review and
+integration.
+
+| Visible effect | Cause |
+|---|---|
+| Status menu: some names, icons and item pictures are missing or wrong | The emulated disc module rejects plain copies with modes 0 and 5, ignores the item-read request (function 7) and can report the size of an earlier read. The HLE of `sceGsExecLoadImage` multiplies by 8 an address that is already in the right unit |
+| Characters and objects are too bright in some scenes | When the requested scale is zero, the HLE of `sceVu0ScaleVector` takes the scale from an unrelated register |
+| Fire, smoke, sparks and dust are missing or wrong | `VRNEXT` does not write its result, and the VU0 random register is kept per thread instead of once for VU0 |
+<!-- AFTER PATCH 44-47: patches 44 and 45 fix the first row, 46 the second, 47 the third. Delete this section after checking each effect from a cold boot of the merged build, and keep whatever remains open. -->
+
+## Playability
+
+- With `master` there is no smooth session from NEW GAME to gameplay. 3D scenes run at roughly a tenth to a fifth of real time; see
+  [PERFORMANCE.md](PERFORMANCE.md).
+- Player control has been tested only in the first castle area, mostly from development checkpoints: walking, running,
+  jumping and landing. Unpublished experimental builds have been played from the executable to the first exterior
+  area, including one item pick-up and the inventory; see
+  [Experimental progress](../README.md#experimental-progress).
+- Combat, enemies, wider collision, later missions and the ending have **not** been validated.
+
+## Graphics
+
+| Issue | State |
+|---|---|
+| The software GS front end does not remember an unfinished GIF tag. When image data arrives in a separate packet, the upload is lost and the pixels are read as commands. This happens once per field in the castle, with a 256×256 texture | Open; cause confirmed in the code. Its visible effect has not been demonstrated |
+| The sea in the castle area shows corrupted blocks (GS-5) | Open, cause unknown |
+| Depth values are not limited to the maximum of 16- and 24-bit formats (GS-1) | Open; unknown whether the game depends on it |
+| Destination alpha test on 24-bit framebuffers differs from PCSX2 (GS-2) | Open; unknown whether the game uses it |
+| The depth-test fix of patch 32 lacks a visual comparison with PCSX2 (GS-3) | Open |
+| Some movie frames show errors, for example when the opening movie starts | Open |
+| The picture keeps its buffer proportions and is not stretched to 4:3 | Known limit |
+
+GS-1 to GS-5 are described in [PERF_003_GS_OPEN_ISSUES](../analysis/notes/PERF_003_GS_OPEN_ISSUES.md). GS-4 was fixed by
+patch 34. BLOCKER_004, the investigation of movie video, is still formally open in
+[its note](../analysis/notes/BLOCKER_004_pss_video_output.md) although movies now play.
+
+## Audio
+
+- **No music and no sound effects.** The emulation of the game's sound driver covers only the streamed cutscene voice.
+  One cause is known: a driver query about port states is answered with 0, so the game discards the player's footsteps
+  before they reach the driver
+  ([note](../analysis/notes/AUDIO_002_SDRGETSTATE_PORT_STATES.md)). The fix is not implemented.
+- Movie sound needs two optional settings; see [BUILDING.md](BUILDING.md#optional-run-time-settings).
+- The header of a recorded WAV file is rewritten every 50 fields, so it can lag behind the data if the process is
+  killed.
+
+## Emulation accuracy
+
+- 15 game functions are still replaced by stand-ins that return zero.
+- Some VU0 arithmetic differs from PCSX2 in edge cases, such as saturation. Six `InterpNode` cases with 0/0 are known.
+- Disc module: only the request modes seen in this game are implemented, and sound-effect data is modelled but never
+  played.
+- Sound driver: other queries are not implemented and return the default answer.
+- Without `PS2X_SCHED_VIDEO_PROFILE=auto` the runtime uses 60 Hz although this version of the game is PAL.
+- The optional limit on host lag was tuned on a single machine.
+
+## Asynchronous GS
+
+`DMC_GS_ASYNC=1` is experimental. It adds one or two VBlanks of latency. Attacking and pausing have not been
+validated with it, and it has not been checked with a formal race detector.
+
+## Checkpoints
+
+- They are a development tool, not a save system. Saving is refused when the machine is not at a safe point.
+- Files from before patches 26–27 keep the old display setup and look worse; create a new one from a cold boot.
+- Files from before patch 42 do not store the video mode. Use `PS2X_SCHED_VBLANK_HZ=50` with them.
+- Executables from before patch 42 reject files saved by newer ones.
+<!-- AFTER PATCH 44-47: add that checkpoints from before patch 47 may lack a valid VU0 R register, and that resources loaded wrongly before patches 44-45 stay wrong in old files. -->
+
+## Build and platform
+
+- `pipeline.py` builds only the Debug configuration.
+- Single-configuration Release builds, such as plain Ninja, enable `/fp:fast` and `/arch:AVX2` for the whole program,
+  including compiled VU1 code. The proofs that this code is exact do not cover those options. Follow
+  [BUILDING.md](BUILDING.md#release-build).
+- Only Windows 11 x64 with Visual Studio 2022, and only the executable listed in
+  [BUILDING.md](BUILDING.md#requirements), have been tested.
+- `ps2x_tests` has 8 known failures with 42 patches; see [BUILDING.md](BUILDING.md#tests).
+
+## Reporting
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md#reporting-a-problem).
