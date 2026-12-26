@@ -63,8 +63,8 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y cuatro patches actualmente activos (identificadores
-1–42, 44 y 45). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
+arriba). Los cuarenta y cinco patches actualmente activos (identificadores
+1–42 y 44–46). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
 para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
 identificador menos uno:
 
@@ -1054,3 +1054,25 @@ identificador menos uno:
       (StoreImage, depuración) no ejecutado.
       Documentación: `VISUAL_011_gs_image_block_addresses.md` (este directorio) y
       `analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md`.
+
+46. `VISUAL_012A_vu0_scalevector_f12_scale.patch` (convención A — companion
+    `VISUAL_012A_vu0_scalevector_f12_scale.md`). HLE de libvu0: `sceVu0ScaleVector` toma la escala solo de `f12`.
+    - `sceVu0ScaleVector@0x102D80` del ELF es `lqc2 vf4,0(a1); mfc1 t0,f12; qmtc2.ni t0,vf5; vmulx.xyzw vf6,vf4,vf5x;
+      jr ra; sqc2 vf6,0(a0)`: `a2` no es un argumento. El stub usaba `a2` (como float y luego como entero) cuando
+      `f12 == ±0`; en `Set_light_matrix`/`Eff_md_set_light_matrix`, `f12 = Get_light_str = 0` fuera del radio de una
+      luz y `a2` contiene el color de otra luz, así que esas luces aportaban ×40–×58 en vez de 0 (sobreiluminación).
+    - Backport del bloque de `sceVu0ScaleVector` de upstream `ccc1655f` (PR #359), sin el resto de `VU.cpp`. Retirar al
+      actualizar a un upstream que contenga `ccc1655f`.
+    - `ps2xTest`: 5 tests `ScaleVector_*` en `ps2_vu_tests.cpp` (4 discriminantes que fallan sobre el vendor anterior y 1
+      de cobertura de `w`, signos, escalas pequeñas y operandos con alias).
+    - Validación:
+      - `patched_commit` `c0fe8e9e` reproducido por `apply_patchset()`;
+      - suite con las mismas fallas por nombre que la referencia del 45;
+      - en el juego, solo en una compilación de pruebas con GS por GPU y el 43; comparación con PCSX2:
+         caras, pelo, espada y Trish iguales al original, A ×2–×17;
+      - exe definitivo idéntico píxel a píxel al diagnóstico B (oficina 331/331, castillo
+        248/248); CPU estable; menús e inventario iguales.
+    - Limitaciones: multiplicación con `float` del host (no FMAC de la VU0); el fuego y los efectos aditivos
+      (VISUAL_013) divergen igual con y sin el parche.
+      Documentación: `VISUAL_012A_vu0_scalevector_f12_scale.md` (este directorio) y
+      `analysis/notes/VISUAL_012A_VU0_SCALEVECTOR_LIGHTING.md`.
