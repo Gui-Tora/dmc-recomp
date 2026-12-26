@@ -1,5 +1,7 @@
 # Estado actual del proyecto — punto de entrada para nuevos agentes
 
+> **Documento histórico.** El estado actual está en `README.md` y `docs/KNOWN_ISSUES.md`.
+
 Última actualización: 2026-10-29, tras integrar GAMEPLAY_002/003 (PR #10) e iniciar PERF_002. Estado vigente: sección 0.
 Actualización anterior: 2026-10-19, cierre de GAMEPLAY_001L (parches 20–25: IPU, RPC, DMA, VU0, VIF V4-5, build sin FFmpeg; personajes de la oficina recuperados) — [GAMEPLAY_001L_SCEDMARECVI_MOVIE_TEXTURE.md](GAMEPLAY_001L_SCEDMARECVI_MOVIE_TEXTURE.md).
 Índice histórico completo: [RESEARCH_INDEX.md](RESEARCH_INDEX.md).

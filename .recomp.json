@@ -27,5 +27,5 @@
     "recompilation",
     "reverse-engineering"
   ],
-  "notes": "Work in progress, not playable yet. Boots to Main Menu with working input and reproducible development checkpoints. NEW GAME currently reaches a pre-gameplay CPU hot loop in Eff_amm_set; the first playable frame has not been reached."
+  "notes": "Work in progress, not playable. Boots to the main menu, plays the opening movies and renders the first 3D scenes far below real time. In the first castle area the character can be controlled from a development checkpoint. Music and sound effects are missing."
 }
