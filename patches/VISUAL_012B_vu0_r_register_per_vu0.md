@@ -173,7 +173,8 @@ python scripts/pipeline.py build
 
 **Dónde se validó en el juego:** en compilaciones de pruebas con un parche adicional, el 43, que `master` no contiene; las
 comparaciones de imagen, con GS por GPU (Vulkan) salvo donde se indica GS por CPU. Sobre la cadena de `master` se han
-ejecutado las pruebas unitarias; la comprobación en el juego con esa cadena exacta queda pendiente.
+ejecutado las pruebas unitarias. La comprobación posterior en el juego con esa cadena y el GS por CPU se recoge en
+`docs/KNOWN_ISSUES.md`, sección «Recent corrections».
 
 - Frente al diagnóstico con el que se comparó PCSX2: fotogramas idénticos en la oficina (6 606/6 606) y en el castillo
   (4 956/4 956), y las 241 423 llamadas a `Seed_set`/`Rand_set*` desde el menú principal, iguales.

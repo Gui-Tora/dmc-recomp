@@ -1095,7 +1095,7 @@ identificador menos uno:
     - `ps2xTest`: 12 tests nuevos en `ps2_runtime_expansion_tests.cpp`, 1 sustituido en `code_generator_tests.cpp`, 1
       adaptado; 4 discriminantes fallan sobre el vendor anterior.
     - Validación: `patched_commit` `35ecedab` reproducido por `apply_patchset()`; suite con las mismas fallas por
-      nombre que la referencia del 46; en el juego, solo en una compilación de pruebas con GS por GPU y el 43.
+      nombre que la referencia del 46; en el juego, en una compilación de pruebas con GS por GPU y el 43.
     - Cierra parcialmente VISUAL_013: explosión de la moto, fuego detrás de Trish, haz y tinte naranjas, humo y polvo de
       la puerta del castillo coinciden con PCSX2 en las escenas probadas.
       Documentación: `VISUAL_012B_vu0_r_register_per_vu0.md` (este directorio) y

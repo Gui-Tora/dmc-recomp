@@ -1,13 +1,41 @@
 # Performance
 
-PAL runs at 50 fields per second. Movies reach that speed. 3D scenes run at roughly a tenth to a fifth of it.
+PAL runs at 50 fields per second. Movies reach that speed. Before patch 47, 3D scenes ran at roughly a tenth to a
+fifth of it.
 
-> **All figures here predate patch 47**, a local fix that is not in `master` yet. It restores effects such as fire and
-> smoke, and so changes the work in each scene. Do not compare these figures with builds that include it. They are not
+> **All tables here predate patch 47**, which is now in `master`. It restores effects such as fire and smoke, and so
+> changes the work in each scene. Do not compare these figures with builds that include it. They are not
 > measurements of the current `master` either: each table states its commit or build.
-<!-- AFTER PATCH 44-47: keep these figures, labelled as measured before patch 47; replace them only when a new baseline has been measured on the merged build. -->
+>
+> A new baseline has not been measured. Diagnostic runs show that some scenes are slower with the patch: see
+> [below](#slowdown-observed-with-patch-47).
 
-## Current baseline
+## Slowdown observed with patch 47
+
+*Diagnostic runs of 26 December 2026 with the software GS, not a benchmark. Fields per second.*
+
+| Scene (fields) | GS | Runs per build | Without 47 | With 47 |
+|---|---|---|---|---|
+| First castle area, player control (28000–28300) | Synchronous | 2 | 7.0 | 4.1–4.2 |
+| Castle entrance cutscene (26800–27600) | Synchronous | 2 | 6.6 | 3.0 |
+| Castle gate opening (26780–26960) | Synchronous | 2 | 7.6–7.7 | 1.5 (lowest 1.2) |
+| Whole office cutscene (17000–23000) | Asynchronous | 1 | 7.7 | 6.4 |
+| Office fire (21800–22400) | Asynchronous | 1 | 8.8 | 4.3 |
+
+- **FACT, slowdown:** these scenes run slower with the patch and the software GS.
+- **FACT, rasteriser:** in the office runs the drawing thread spent about 20 % more time on almost the same number of GS
+  commands (+0.1 %). In the castle, VU1 time per field did not change; the time of the rasteriser was not measured
+  separately there.
+- **INFERENCE, cause:** the extra time goes into drawing the fire, smoke, dust and mist that were missing or wrong before.
+  No test has isolated it.
+- **Not measured:** the effect on speed with the experimental Vulkan GS.
+
+**Conditions:** incremental Release builds (MSVC, Ninja) that reused existing objects of the generated code; diagnostic
+executables; compiled VU1 enabled, generated with `--fast-flags` (off by default) and 17 entries; 50 Hz forced; start from
+development checkpoints. A GS recorder was installed in the castle runs of both builds. System load was not controlled. Do
+not compare these figures with the tables below.
+
+## Latest baseline, before patch 47
 
 *Commit `a635f7b` (42 patches), Release, 4 December 2026. Fields per second, higher is better. Two runs each unless one
 value is shown.*
@@ -37,7 +65,8 @@ Conditions:
 The full report and its logs are not published. This page contains the results needed to read the figures.
 
 `master` has changed since: two more VU1 entries were compiled (see [below](#earlier-results)), and `--fast-flags` was
-added as an option that is off by default. The complete table has not been repeated for `fed3860`.
+added as an option that is off by default. Patches 44 to 47 came later. The complete table has not
+been repeated with any of these changes.
 
 ## Where the time goes
 

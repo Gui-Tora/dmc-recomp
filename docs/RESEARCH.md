@@ -38,6 +38,7 @@ start. The complete list, in chronological order, is the
 | Status menu resources | The disc module rejected some plain copies and reported an old size | [CDMODULE_001](../analysis/notes/CDMODULE_001_ITEM_RESOURCE_LOADING.md) |
 | Menu pictures without colour | An image address was multiplied by 8 | [VISUAL_011](../analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md) |
 | Overexposed characters | A scale of zero was replaced by an unrelated register | [VISUAL_012A](../analysis/notes/VISUAL_012A_VU0_SCALEVECTOR_LIGHTING.md) |
+| Missing fire, smoke and dust | The VU0 random register never delivered its value | [VISUAL_012B](../analysis/notes/VISUAL_012B_VU0_R_REGISTER.md) |
 | VU1 | Separate document set | [Architecture](vu1/VU1_ARCHITECTURE.md), [validation](vu1/VU1_VALIDATION.md), [SIMD research](vu1/VU1_SIMD_RESEARCH.md) |
 
 ## A longer example: movie video
