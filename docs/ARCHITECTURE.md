@@ -1,6 +1,6 @@
 # Architecture
 
-Describes `master` with 45 PS2Recomp patches. Names of files under `vendor/PS2Recomp` refer to the patched checkout that
+Describes `master` with 46 PS2Recomp patches. Names of files under `vendor/PS2Recomp` refer to the patched checkout that
 `pipeline.py bootstrap` creates.
 
 ## Overview
@@ -68,7 +68,8 @@ packets carry drawing commands to the GS.
 
 ### VU0 and VU1
 
-Macro-mode VU0 instructions are part of the EE code and are translated with it.
+Macro-mode VU0 instructions are part of the EE code and are translated with it. The random register R belongs to VU0, so
+all game threads share it.
 
 VU1 runs separate microprograms. The reference is an interpreter. Optionally, programs compiled ahead of time replace
 it: at `fed3860` they cover 17 entry points of one microcode image, and any other call is interpreted. The *verify* mode
@@ -109,7 +110,7 @@ A `.dmck` file stores guest memory and the state of each subsystem so that devel
 It can only be taken when the scheduler reaches a safe point, and its compatibility identity is independent of the
 executable build. A checkpoint also preserves mistakes made by the build that wrote it, so fixes have to be confirmed
 from a cold boot or a new checkpoint.
-<!-- AFTER PATCH 47: checkpoints written before patch 47 may not hold a valid VU0 R register. -->
+Checkpoints written before patch 47 may not hold a valid VU0 random register.
 
 ## Reproducibility
 

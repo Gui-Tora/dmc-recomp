@@ -1,12 +1,15 @@
 # Building and running
 
-Applies to the revision that contains this page: PS2Recomp `14b1e5cb` plus 45 patches (`patched_commit` `c0fe8e9e`).
+Applies to the revision that contains this page: PS2Recomp `14b1e5cb` plus 46 patches (`patched_commit` `35ecedab`).
 If your clone is older, read [Older clones](#older-clones) first.
 
 `bootstrap`, `identify`, `prepare` and `make_vu1c.py` were run in a clean clone, with a local copy of PS2Recomp instead
 of the network. The other steps were checked against the scripts and CMake files. The whole sequence has **not** been
 built from a clean clone.
-<!-- AFTER PATCH 47: update the patch count. Patch 47 changes the recompiler itself, so `tools`, `prepare`, `generate` and `build` must be repeated. -->
+
+**Patch 47 changes the recompiler.** After updating from an earlier version, follow [Older clones](#older-clones) and
+repeat `tools`, `prepare`, `generate` and `build`; otherwise the old defect remains with no warning. Compiled VU1
+programs do not need to be generated again.
 
 Nothing here gives you a playable game. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
@@ -233,12 +236,10 @@ cmake --build C:/b/tests --config Release --target ps2x_tests --parallel 4
 ```
 
 Run `ps2x_tests` with the two `PS2X_RUNTIME_ARENA_*` variables of step 6 and `PS2X_AUDIO_DEVICE=0`, but **without**
-`PS2X_IOP_HEAP_ALIAS`, which changes addresses that some tests check. The recorded result with 45 patches,
-built with Ninja, is 598 tests, 588 passed and 10 known failures. Two of them do not appear with Visual Studio, the
-generator used above. That generator gave 572 tests, 564 passed and 8 known failures with 42 patches
-([source](../analysis/notes/SCHED_PAL_VIDEO_PROFILE.md)); it has not been run with 45. Without the arena
+`PS2X_IOP_HEAP_ALIAS`, which changes addresses that some tests check. The recorded result with 46 patches
+is 610 tests, 602 passed and 8 known failures. With Ninja, 600 pass and 10 fail: the same 8 and two more. All of them
+also fail with 42 patches. Without the arena
 variables more tests fail, for reasons unrelated to your change.
-<!-- AFTER PATCH 47: replace with the result of the merged patch set. -->
 
 Other checks:
 

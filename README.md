@@ -45,7 +45,7 @@ native runtime that reproduces the console's behaviour. It has two aims:
 
 ## Current state
 
-This table describes `master` with 45 PS2Recomp patches
+This table describes `master` with 46 PS2Recomp patches
 (December 2026). Work that is not in `master` is listed separately in
 [Experimental progress](#experimental-progress).
 
@@ -58,8 +58,6 @@ This table describes `master` with 45 PS2Recomp patches
 | Combat, enemies, wider collision, later missions | Not validated | No claim is made about them |
 | Cutscene voice | Working | High-level emulation of the game's sound driver |
 | Music and sound effects | Missing | Menus and gameplay are silent |
-
-<!-- AFTER PATCH 47: update the patch count above, and re-check the "Office cutscene" and "First castle area" rows. -->
 
 With `master` there is no smooth session from NEW GAME to gameplay.
 Development recordings from 4 December 2026 are attached to the
@@ -84,9 +82,7 @@ and the three columns are not interchangeable:
 | From the executable to the first castle area in one session | Not shown at a usable speed. One long run went from a main-menu checkpoint through NEW GAME to the castle, at about 4 fields/s in the office | No | Yes, in recorded sessions (below) |
 | Manual control of Dante | First castle area, from a checkpoint | Not checked | Yes, in the same continuous sessions |
 | Exploring, picking up an item, inventory | The status menu opens; its pictures are corrected by patches 44 and 45 ([checks](docs/KNOWN_ISSUES.md#recent-corrections)); picking up items has not been validated | Not checked | Yes, in the first exterior area only |
-| Corrections to menu resources, menu pictures and lighting (patches 44–46) | Yes ([checks](docs/KNOWN_ISSUES.md#recent-corrections)) | No | — |
-| Correction to VU0 random numbers (patch 47) | No | No | Written and tested; publication pending |
-<!-- AFTER PATCH 47: merge the last two rows. -->
+| Corrections to menus, lighting and VU0 random numbers (patches 44–47) | Yes ([checks](docs/KNOWN_ISSUES.md#recent-corrections)) | No | — |
 
 ### Continuous sessions in local builds
 
@@ -105,8 +101,9 @@ first three sessions a Yellow Orb was also picked up.
   scenes and menus. Jumping and camera changes were reported by the maintainer
   and are not confirmed by the logs. Logs and recordings contain game
   material and are not published;
-  [one note](analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md) (in Spanish)
-  summarises the session with patch 45.
+  two notes (in Spanish) summarise the sessions with
+  [patch 45](analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md) and with
+  [the diagnostic version of patch 47](analysis/notes/VISUAL_012B_VU0_R_REGISTER.md).
 - **Defects.** 3D scenes averaged about 18 to 31 fields/s, depending on the
   section, against 50 for real time. These were manual sessions, not
   benchmarks. In the first one the office voice ended about four minutes
@@ -178,10 +175,9 @@ flowchart LR
 ```
 
 - Function boundaries come from the symbol table of the executable itself.
-- PS2Recomp is pinned to one commit. General changes to it are 45 ordered
+- PS2Recomp is pinned to one commit. General changes to it are 46 ordered
   patches in [`patches/`](patches/README.md), and the setup step verifies
   that they reproduce a recorded commit exactly.
-  <!-- AFTER PATCH 47: replace "45" with the number of entries in upstream.lock.json. -->
 - Code specific to this game lives in [`runtime/`](runtime/) and only applies
   to the executable identified above.
 - Generated C++ is never committed or edited by hand.
@@ -199,11 +195,16 @@ PAL runs at 50 fields per second. Movies reach it; 3D scenes do not.
 | Castle, entrance cutscene | 5.1–5.3 | 8.0–8.9 |
 | Castle, start of player control | 4.7–5.0 | 7.3–8.2 |
 
-*Measured on 4 December 2026 at commit `a635f7b` (42 patches), before patch 47,
-two runs each,
+*Measured on 4 December 2026 at commit `a635f7b` (42 patches), two runs each,
 in a Release build on one 8-core laptop, with compiled VU1 programs enabled and 50 Hz forced.
 Interpreted VU1 is slower.*
-<!-- AFTER PATCH 47: keep these figures, labelled as measured before patch 47; replace them only when a new baseline has been measured on the merged build. -->
+
+**These figures predate patch 47**, which changes the effects drawn in these
+scenes. They are not the speed of the current `master`. In diagnostic runs with
+the synchronous software GS, the patch lowered the first castle area from 7.0 to
+about 4.1 fields per second, and the castle gate scene from 7.7 to about 1.5.
+The cause has not been isolated, and a new baseline has not been measured. See
+[Performance](docs/PERFORMANCE.md#slowdown-observed-with-patch-47).
 
 These figures do not apply to the experimental Vulkan or SIMD builds, whose
 measurements are documented separately and also predate patch 47.
@@ -236,16 +237,15 @@ version of the game is PAL.
 
 - 3D scenes are far below real time.
 - Music and sound effects are not implemented.
-- The VU0 random-number instructions are not emulated correctly, which affects
-  effects that depend on them, such as fire.
-  <!-- AFTER PATCH 47: patch 47 corrects the register; keep only what is still open. -->
+- Enemy behaviour, damage and combat depend on the VU0 random numbers corrected
+  by patch 47 and have not been validated.
 - 15 game functions are still replaced by diagnostic stand-ins that return
   zero.
 - The picture is not stretched to 4:3.
 - Only one machine configuration has been used for development and testing.
 
-The maintained list, with the checks made on the recent menu and lighting
-corrections, is in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+The maintained list, with the checks made on the recent menu, lighting
+and effect corrections, is in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 
 ## Documentation
 

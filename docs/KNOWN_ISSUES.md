@@ -1,16 +1,7 @@
 # Known issues
 
-State of `master` with 45 PS2Recomp patches. **The game is not playable.** Problems of VU1 itself are in
+State of `master` with 46 PS2Recomp patches. **The game is not playable.** Problems of VU1 itself are in
 [vu1/VU1_KNOWN_LIMITATIONS.md](vu1/VU1_KNOWN_LIMITATIONS.md).
-
-## Defects with a fix that is not published yet
-
-This defect is present in `master`. A fix has been written and tested locally, and is waiting for review and integration.
-
-| Visible effect | Cause |
-|---|---|
-| Fire, smoke, sparks and dust are missing or wrong | `VRNEXT` does not write its result, and the VU0 random register is kept per thread instead of once for VU0 |
-<!-- AFTER PATCH 47: delete this section, add patch 47 to the next one, and keep whatever remains open. -->
 
 ## Recent corrections
 
@@ -21,12 +12,15 @@ experimental patch 43, so the last column states separately what is known for th
 |---|---|---|---|
 | 44, 45 | Missing or wrong names, icons and item pictures in the status menu; CAPCOM logo; memory card loading screen | Resource loads match the original running in PCSX2. The menu, the logo and the loading screen were seen complete | Checked on 26 December 2026: the item menu and the Vital Star and Amulet pictures are complete in English and Spanish. In a captured frame the Vital Star and its palette are equal to the disc data. The same script on the 42-patch version shows the defect |
 | 46 | Characters and objects too bright near lights that should not reach them | Faces, hair, sword and overall lighting in the office cutscene agree with a PCSX2 recording. Dante's coat is still 12–39 % lighter than in PCSX2, on almost black values; the cause is unknown. Vulkan GS only | Checked on 26 December 2026: with the patch, Dante and Trish are close to PCSX2 in three frames of the office cutscene; without it their faces are 7 to 9 times too bright |
+| 47 | Fire, smoke, sparks and dust missing or wrong | Effects of the office cutscene and the castle gate agree closely with a PCSX2 recording (fire brightness ×1.0–1.3). Vulkan GS only | Checked on 26 December 2026 with exactly these patches: explosion, fire and smoke appear, the fire is close to PCSX2 (brightness ×1.2 to ×1.4 in one frame), and the castle gate follows the same sequence as in the Vulkan reference. The random sequence continues correctly after loading a checkpoint |
 
-Not checked: the game-over, save, mission-end and results screens, and the contents of a map.
+Not checked: the game-over, save, mission-end and results screens, the contents of a map, and effects without a
+reference recording, such as torches and weapon effects. Enemy behaviour, damage and combat also use the corrected random
+numbers and have not been validated.
 
 ## Playability
 
-- With `master` there is no smooth session from NEW GAME to gameplay. 3D scenes run at roughly a tenth to a fifth of real time; see
+- With `master` there is no smooth session from NEW GAME to gameplay. 3D scenes run at roughly a fifth of real time or less; see
   [PERFORMANCE.md](PERFORMANCE.md).
 - Player control has been tested only in the first castle area, mostly from development checkpoints: walking, running,
   jumping and landing. Unpublished experimental builds have been played from the executable to the first exterior
@@ -82,7 +76,8 @@ validated with it, and it has not been checked with a formal race detector.
 - Files from before patches 26–27 keep the old display setup and look worse; create a new one from a cold boot.
 - Files from before patch 42 do not store the video mode. Use `PS2X_SCHED_VBLANK_HZ=50` with them.
 - Executables from before patch 42 reject files saved by newer ones.
-<!-- AFTER PATCH 47: add that checkpoints from before patch 47 may lack a valid VU0 R register. -->
+- Files from before patch 47 may not hold a valid VU0 random register. A warning is printed when it has its initial value.
+  That value is also correct before the game sets its seed, so the warning alone does not prove that a file is bad.
 
 ## Build and platform
 

@@ -59,8 +59,7 @@ would prevent the problem. It is proposed, not implemented.
 - VU1 is still one of the largest costs. At commit `a635f7b` it took about 52–93 ms per field in 3D scenes, against
   the 20 ms available per PAL field ([PERFORMANCE.md](../PERFORMANCE.md#where-the-time-goes)).
 - `--fast-flags` has not been measured with the software GS of `master`.
-- **There is no controlled VU1 benchmark after patch 47** (local, unpublished), which changes scene content.
-<!-- AFTER PATCH 44-47: remove "(local, unpublished)". -->
+- **There is no controlled VU1 benchmark after patch 47**, which changes scene content.
 
 ## Experimental work
 

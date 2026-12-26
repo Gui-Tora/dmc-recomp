@@ -2,12 +2,10 @@
 
 Measured cost of VU1 and the effect of each change.
 
-> **All figures were measured before patch 47**, a later local fix to the VU0 random register that changes scene
+> **All figures were measured before patch 47**, which corrects the VU0 random register and changes scene
 > content such as fire, smoke and particles. No controlled VU1 benchmark exists after it. Do not compare these figures
 > with builds that include it. They are not the current speed of `master`, and none was taken after `VRNEXT` was
 > corrected.
-
-<!-- AFTER PATCH 44-47: patch 47 is then in `master`: replace "a later local fix to the VU0 random register that" with "which". -->
 
 | Version | Date (2026) | GS | Section | Published |
 |---|---|---|---|---|

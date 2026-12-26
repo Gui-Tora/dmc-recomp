@@ -10,9 +10,10 @@ copy of the game to build and run anything.
 
 ## [Unreleased] — corrections after `fed3860` — still NOT PLAYABLE
 
-Patches 44 to 46 bring the lock from 42 to 45 entries. Patch identifiers are historical: there is no patch 43 in
-`master`, because that number belongs to the experimental GPU backend. The generated code does not change.
-<!-- AFTER PATCH 47: add patch 47 to this section and update the count. -->
+Patches 44 to 47 bring the lock from 42 to 46 entries. Patch identifiers are historical: there is no patch 43 in
+`master`, because that number belongs to the experimental GPU backend.
+
+**Patch 47 changes the recompiler: rebuild the tools and generate the code again.**
 
 ### Menus and lighting
 
@@ -23,6 +24,17 @@ Patches 44 to 46 bring the lock from 42 to 45 entries. Patch identifiers are his
   backport of part of upstream `ccc1655f`.
 - **46** `sceVu0ScaleVector` takes its scale only from `f12`. Lights outside their radius no longer add light to characters
   and objects. Minimal backport of part of upstream `ccc1655f`.
+
+### Random numbers and effects
+
+- **47** The VU0 random register R works as measured on a console: `VRNEXT` writes its result, and there is one R per VU0
+  instead of one per thread. Every random value of the game depends on it. Fire, smoke, sparks and dust were missing
+  or wrong because of this defect. Five generated functions change.
+- Checkpoints keep their format. Older files may not hold a real random state, and a warning is printed when that may be
+  the case.
+- Performance figures from before this patch are not comparable with later builds in scenes with effects. In diagnostic
+  runs with the synchronous software GS, the first castle area was about 40 % slower and the castle gate scene about 80 %
+  slower. The cause has not been isolated ([details](docs/PERFORMANCE.md#slowdown-observed-with-patch-47)).
 
 What has been checked for each patch is recorded in
 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md#recent-corrections). Existing checkouts must move the PS2Recomp tree back to
