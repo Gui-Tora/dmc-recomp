@@ -1,0 +1,401 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+index 06d7b99..6328a5e 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/GS.cpp
+@@ -703,7 +703,10 @@ namespace ps2_stubs
+             return;
+         }
+ 
+-        uint32_t dbp = (static_cast<uint32_t>(img.vram_addr) * 2048u) / 256u;
++        // Patch 45 (VISUAL_011): libgraph's sceGsSetDefLoadImage stores dbp unchanged in BITBLTBUF.DBP
++        // (block units of 64 words) and sceGsExecLoadImage sends that packet as is: vram_addr is already a
++        // block number. Scaling it by 2048/256 sent every upload to block (8 * dbp) & 0x3FFF.
++        uint32_t dbp = static_cast<uint32_t>(img.vram_addr);
+         uint32_t dsax = static_cast<uint32_t>(img.x);
+         uint32_t dsay = static_cast<uint32_t>(img.y);
+ 
+@@ -768,7 +771,9 @@ namespace ps2_stubs
+             return;
+         }
+ 
+-        uint32_t sbp = (static_cast<uint32_t>(img.vram_addr) * 2048u) / 256u;
++        // Patch 45 (VISUAL_011): same unit as sceGsExecLoadImage; libgraph's sceGsSetDefStoreImage stores
++        // sbp unchanged in BITBLTBUF.SBP.
++        uint32_t sbp = static_cast<uint32_t>(img.vram_addr);
+         uint64_t bitbltbuf = (static_cast<uint64_t>(sbp & 0x3FFFu) << 0) |
+                              (static_cast<uint64_t>(fbw & 0x3Fu) << 16) |
+                              (static_cast<uint64_t>(img.psm & 0x3Fu) << 24) |
+diff --git a/ps2xTest/src/ps2_gs_tests.cpp b/ps2xTest/src/ps2_gs_tests.cpp
+index 71f5bec..88077b1 100644
+--- a/ps2xTest/src/ps2_gs_tests.cpp
++++ b/ps2xTest/src/ps2_gs_tests.cpp
+@@ -4682,6 +4682,369 @@ void register_ps2_gs_tests()
+             }
+         });
+ 
++        // Patch 45 (VISUAL_011): libgraph's sceGsSetDefLoadImage/sceGsSetDefStoreImage put dbp/sbp unchanged in
++        // BITBLTBUF (block units of 64 words) and sceGsExecLoadImage/StoreImage send that packet as is. The
++        // roundtrip test above uses block 0, where a scaled address is still 0, and checks a load against a store
++        // that share the address computation. These tests check the ABSOLUTE block: uploads are compared with an
++        // image built by the independent reference swizzle (referenceAddrPSMCT32/PSMT8 above), and stores read
++        // data written straight into VRAM, never one transfer against the other.
++        tc.Run("patch 45: sceGsExecLoadImage uploads CT32 to the absolute libgraph block (low, mid, high, x8 wrap, 5048)", [](TestCase &t)
++        {
++            // 0x0800 and 0x3F00 are blocks where the old x8 scaling wrapped (0x0000, 0x3800); 0x13B8 (5048) is the
++            // CLUT block of the Devil May Cry inventory case; 0x2A41 is not page aligned.
++            constexpr uint32_t kBlocks[] = {0x0020u, 0x0800u, 0x13B8u, 0x2A41u, 0x3F00u};
++            for (const uint32_t dbp : kBlocks)
++            {
++                PS2Runtime runtime;
++                t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++                uint8_t *const rdram = runtime.memory().getRDRAM();
++                uint8_t *const vram = runtime.memory().getGSVRAM();
++                std::memset(vram, 0xA5, PS2_GS_VRAM_SIZE);
++                std::vector<uint8_t> expected(PS2_GS_VRAM_SIZE, 0xA5u);
++
++                constexpr uint32_t kImageAddr = 0x4000u;
++                constexpr uint32_t kSrcAddr = 0x5000u;
++                for (uint32_t y = 0; y < 16u; ++y)
++                {
++                    for (uint32_t x = 0; x < 16u; ++x)
++                    {
++                        const uint32_t pixel = 0x5A000000u | (dbp << 8u) | (y * 16u + x);
++                        std::memcpy(rdram + kSrcAddr + (y * 16u + x) * 4u, &pixel, sizeof(pixel));
++                        writeReferencePSMCT32Pixel(expected, dbp, 1u, x, y, pixel);
++                    }
++                }
++
++                R5900Context defCtx{};
++                setRegU32(defCtx, 4, kImageAddr);
++                setRegU32(defCtx, 5, dbp);
++                setRegU32(defCtx, 6, 1u);  // dbw
++                setRegU32(defCtx, 7, 0u);  // PSMCT32
++                setRegU32(defCtx, 8, 0u);  // x
++                setRegU32(defCtx, 9, 0u);  // y
++                setRegU32(defCtx, 10, 16u);
++                setRegU32(defCtx, 11, 16u);
++                ps2_stubs::sceGsSetDefLoadImage(rdram, &defCtx, &runtime);
++
++                R5900Context loadCtx{};
++                setRegU32(loadCtx, 4, kImageAddr);
++                setRegU32(loadCtx, 5, kSrcAddr);
++                ps2_stubs::sceGsExecLoadImage(rdram, &loadCtx, &runtime);
++                const std::string tag = " (dbp " + std::to_string(dbp) + ")";
++                t.Equals(static_cast<int32_t>(getRegU32Test(loadCtx, 2)), 0, "sceGsExecLoadImage should succeed" + tag);
++
++                // What the GS received (the temporary packet's guest address depends on the runtime arena).
++                const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++                t.Equals(snap.bitbltbuf.dbp, dbp,
++                         "BITBLTBUF.DBP should be the block address passed to sceGsSetDefLoadImage" + tag);
++                t.Equals(static_cast<uint32_t>(snap.bitbltbuf.dbw), 1u, "BITBLTBUF.DBW should be dbw" + tag);
++                t.Equals(static_cast<uint32_t>(snap.bitbltbuf.dpsm), 0u, "BITBLTBUF.DPSM should be PSMCT32" + tag);
++
++                const uint32_t oldScaled = (dbp * 8u) & 0x3FFFu;
++                bool oldBlockUntouched = true;
++                for (uint32_t i = 0; i < 256u; ++i)
++                {
++                    if (vram[oldScaled * 256u + i] != 0xA5u)
++                    {
++                        oldBlockUntouched = false;
++                        break;
++                    }
++                }
++                t.IsTrue(oldBlockUntouched, "the x8-scaled block " + std::to_string(oldScaled) + " should stay untouched" + tag);
++
++                const auto mismatch = std::mismatch(expected.begin(), expected.end(), vram);
++                if (mismatch.first != expected.end())
++                {
++                    const size_t off = static_cast<size_t>(mismatch.first - expected.begin());
++                    t.Fail("VRAM should hold the image at block " + std::to_string(dbp) +
++                           " and nothing else (first difference at byte " + std::to_string(off) + ", block " +
++                           std::to_string(off / 256u) + ")" + tag);
++                }
++            }
++        });
++
++        tc.Run("patch 45: sceGsExecLoadImage keeps DSAX/DSAY inside the absolute block and preserves neighbours", [](TestCase &t)
++        {
++            // Tim2LoadClut's 16-colour path: an 8x2 CT32 CLUT at (8*(n&1), 2*(n>>1)) inside a shared block,
++            // after a full 16x16 CLUT was already loaded at the same base.
++            PS2Runtime runtime;
++            t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++            uint8_t *const rdram = runtime.memory().getRDRAM();
++            uint8_t *const vram = runtime.memory().getGSVRAM();
++            std::memset(vram, 0xA5, PS2_GS_VRAM_SIZE);
++            std::vector<uint8_t> expected(PS2_GS_VRAM_SIZE, 0xA5u);
++            constexpr uint32_t kDbp = 0x13B8u;
++            constexpr uint32_t kImageAddr = 0x4000u;
++            constexpr uint32_t kSrcA = 0x5000u;
++            constexpr uint32_t kSrcB = 0x6000u;
++
++            auto load = [&](uint32_t x0, uint32_t y0, uint32_t w, uint32_t h, uint32_t src)
++            {
++                R5900Context defCtx{};
++                setRegU32(defCtx, 4, kImageAddr);
++                setRegU32(defCtx, 5, kDbp);
++                setRegU32(defCtx, 6, 1u);
++                setRegU32(defCtx, 7, 0u);
++                setRegU32(defCtx, 8, x0);
++                setRegU32(defCtx, 9, y0);
++                setRegU32(defCtx, 10, w);
++                setRegU32(defCtx, 11, h);
++                ps2_stubs::sceGsSetDefLoadImage(rdram, &defCtx, &runtime);
++                R5900Context loadCtx{};
++                setRegU32(loadCtx, 4, kImageAddr);
++                setRegU32(loadCtx, 5, src);
++                ps2_stubs::sceGsExecLoadImage(rdram, &loadCtx, &runtime);
++                t.Equals(static_cast<int32_t>(getRegU32Test(loadCtx, 2)), 0, "sceGsExecLoadImage should succeed");
++                const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++                t.Equals(snap.bitbltbuf.dbp, kDbp, "BITBLTBUF.DBP should be block 5048");
++                t.Equals(static_cast<uint32_t>(snap.trxpos.dsax), x0, "TRXPOS.DSAX should be x");
++                t.Equals(static_cast<uint32_t>(snap.trxpos.dsay), y0, "TRXPOS.DSAY should be y");
++            };
++
++            for (uint32_t i = 0; i < 256u; ++i)
++            {
++                const uint32_t pixel = 0x11000000u | i;
++                std::memcpy(rdram + kSrcA + i * 4u, &pixel, sizeof(pixel));
++                writeReferencePSMCT32Pixel(expected, kDbp, 1u, i & 15u, i >> 4u, pixel);
++            }
++            for (uint32_t i = 0; i < 16u; ++i)
++            {
++                const uint32_t pixel = 0x22000000u | i;
++                std::memcpy(rdram + kSrcB + i * 4u, &pixel, sizeof(pixel));
++                writeReferencePSMCT32Pixel(expected, kDbp, 1u, 8u + (i & 7u), 2u + (i >> 3u), pixel);
++            }
++            load(0u, 0u, 16u, 16u, kSrcA);
++            load(8u, 2u, 8u, 2u, kSrcB);
++
++            const auto mismatch = std::mismatch(expected.begin(), expected.end(), vram);
++            if (mismatch.first != expected.end())
++            {
++                const size_t off = static_cast<size_t>(mismatch.first - expected.begin());
++                t.Fail("the 8x2 CLUT at (8,2) should only replace its own texels at block 5048 (first difference at byte " +
++                       std::to_string(off) + ", block " + std::to_string(off / 256u) + ")");
++            }
++        });
++
++        tc.Run("patch 45: sceGsExecLoadImage uploads PSMT8 to the absolute libgraph block", [](TestCase &t)
++        {
++            PS2Runtime runtime;
++            t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++            uint8_t *const rdram = runtime.memory().getRDRAM();
++            uint8_t *const vram = runtime.memory().getGSVRAM();
++            std::memset(vram, 0xA5, PS2_GS_VRAM_SIZE);
++            std::vector<uint8_t> expected(PS2_GS_VRAM_SIZE, 0xA5u);
++            constexpr uint32_t kDbp = 0x0A40u; // x8 would give 0x1200
++            constexpr uint32_t kDbw = 2u;      // one 128-texel PSMT8 page per row
++            constexpr uint32_t kImageAddr = 0x4000u;
++            constexpr uint32_t kSrcAddr = 0x5000u;
++            for (uint32_t y = 0; y < 16u; ++y)
++            {
++                for (uint32_t x = 0; x < 32u; ++x)
++                {
++                    const uint8_t index = static_cast<uint8_t>((y * 32u + x) * 7u + 1u);
++                    rdram[kSrcAddr + y * 32u + x] = index;
++                    expected[referenceAddrPSMT8(kDbp, kDbw, x, y)] = index;
++                }
++            }
++            R5900Context defCtx{};
++            setRegU32(defCtx, 4, kImageAddr);
++            setRegU32(defCtx, 5, kDbp);
++            setRegU32(defCtx, 6, kDbw);
++            setRegU32(defCtx, 7, 0x13u); // PSMT8
++            setRegU32(defCtx, 8, 0u);
++            setRegU32(defCtx, 9, 0u);
++            setRegU32(defCtx, 10, 32u);
++            setRegU32(defCtx, 11, 16u);
++            ps2_stubs::sceGsSetDefLoadImage(rdram, &defCtx, &runtime);
++            R5900Context loadCtx{};
++            setRegU32(loadCtx, 4, kImageAddr);
++            setRegU32(loadCtx, 5, kSrcAddr);
++            ps2_stubs::sceGsExecLoadImage(rdram, &loadCtx, &runtime);
++            t.Equals(static_cast<int32_t>(getRegU32Test(loadCtx, 2)), 0, "sceGsExecLoadImage should succeed for PSMT8");
++            const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++            t.Equals(snap.bitbltbuf.dbp, kDbp, "BITBLTBUF.DBP should be the PSMT8 block");
++            t.Equals(static_cast<uint32_t>(snap.bitbltbuf.dpsm), 0x13u, "BITBLTBUF.DPSM should be PSMT8");
++            const auto mismatch = std::mismatch(expected.begin(), expected.end(), vram);
++            if (mismatch.first != expected.end())
++            {
++                const size_t off = static_cast<size_t>(mismatch.first - expected.begin());
++                t.Fail("VRAM should hold the PSMT8 image at block 2624 (first difference at byte " + std::to_string(off) +
++                       ", block " + std::to_string(off / 256u) + ")");
++            }
++        });
++
++        tc.Run("patch 45: sceGsExecLoadImage keeps the 14-bit DBP field (0x3FFF, 0x4123)", [](TestCase &t)
++        {
++            // BITBLTBUF.DBP is 14 bits; libgraph stores a short, so bits above 13 never address VRAM.
++            constexpr uint32_t kCases[][2] = {{0x3FFFu, 0x3FFFu}, {0x4123u, 0x0123u}};
++            for (const auto &c : kCases)
++            {
++                PS2Runtime runtime;
++                t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++                uint8_t *const rdram = runtime.memory().getRDRAM();
++                uint8_t *const vram = runtime.memory().getGSVRAM();
++                std::memset(vram, 0xA5, PS2_GS_VRAM_SIZE);
++                std::vector<uint8_t> expected(PS2_GS_VRAM_SIZE, 0xA5u);
++                constexpr uint32_t kImageAddr = 0x4000u;
++                constexpr uint32_t kSrcAddr = 0x5000u;
++                for (uint32_t i = 0; i < 64u; ++i)
++                {
++                    const uint32_t pixel = 0x33000000u | (c[0] << 6u) | i;
++                    std::memcpy(rdram + kSrcAddr + i * 4u, &pixel, sizeof(pixel));
++                    writeReferencePSMCT32Pixel(expected, c[1], 1u, i & 7u, i >> 3u, pixel);
++                }
++                R5900Context defCtx{};
++                setRegU32(defCtx, 4, kImageAddr);
++                setRegU32(defCtx, 5, c[0]);
++                setRegU32(defCtx, 6, 1u);
++                setRegU32(defCtx, 7, 0u);
++                setRegU32(defCtx, 8, 0u);
++                setRegU32(defCtx, 9, 0u);
++                setRegU32(defCtx, 10, 8u);
++                setRegU32(defCtx, 11, 8u);
++                ps2_stubs::sceGsSetDefLoadImage(rdram, &defCtx, &runtime);
++                R5900Context loadCtx{};
++                setRegU32(loadCtx, 4, kImageAddr);
++                setRegU32(loadCtx, 5, kSrcAddr);
++                ps2_stubs::sceGsExecLoadImage(rdram, &loadCtx, &runtime);
++                const std::string tag = " (dbp " + std::to_string(c[0]) + ")";
++                const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++                t.Equals(snap.bitbltbuf.dbp, c[1], "BITBLTBUF.DBP should keep only the 14 address bits" + tag);
++                const auto mismatch = std::mismatch(expected.begin(), expected.end(), vram);
++                if (mismatch.first != expected.end())
++                {
++                    const size_t off = static_cast<size_t>(mismatch.first - expected.begin());
++                    t.Fail("the 8x8 CT32 upload should fill exactly block " + std::to_string(c[1]) +
++                           " (first difference at byte " + std::to_string(off) + ")" + tag);
++                }
++            }
++        });
++
++        tc.Run("patch 45: sceGsExecStoreImage reads CT32 from the absolute libgraph block (low, mid, high, x8 wrap, 5048)", [](TestCase &t)
++        {
++            constexpr uint32_t kBlocks[] = {0x0020u, 0x0800u, 0x13B8u, 0x2A41u, 0x3F00u};
++            for (const uint32_t sbp : kBlocks)
++            {
++                PS2Runtime runtime;
++                t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++                uint8_t *const rdram = runtime.memory().getRDRAM();
++                std::vector<uint8_t> vramImage(PS2_GS_VRAM_SIZE, 0xA5u);
++                const uint32_t oldScaled = (sbp * 8u) & 0x3FFFu;
++                for (uint32_t y = 0; y < 16u; ++y)
++                {
++                    for (uint32_t x = 0; x < 16u; ++x)
++                    {
++                        // A decoy at the block the old x8 scaling read, then the data at the real block.
++                        writeReferencePSMCT32Pixel(vramImage, oldScaled, 1u, x, y, 0xDEC00000u | (y * 16u + x));
++                    }
++                }
++                for (uint32_t y = 0; y < 16u; ++y)
++                {
++                    for (uint32_t x = 0; x < 16u; ++x)
++                    {
++                        writeReferencePSMCT32Pixel(vramImage, sbp, 1u, x, y, 0x44000000u | (sbp << 8u) | (y * 16u + x));
++                    }
++                }
++                std::memcpy(runtime.memory().getGSVRAM(), vramImage.data(), vramImage.size());
++
++                constexpr uint32_t kImageAddr = 0x4000u;
++                constexpr uint32_t kDstAddr = 0x6000u;
++                std::memset(rdram + kDstAddr, 0, 1024u);
++                R5900Context defCtx{};
++                setRegU32(defCtx, 4, kImageAddr);
++                setRegU32(defCtx, 5, sbp);
++                setRegU32(defCtx, 6, 1u);  // sbw
++                setRegU32(defCtx, 7, 0u);  // PSMCT32
++                setRegU32(defCtx, 8, 0u);
++                setRegU32(defCtx, 9, 0u);
++                setRegU32(defCtx, 10, 16u);
++                setRegU32(defCtx, 11, 16u);
++                ps2_stubs::sceGsSetDefStoreImage(rdram, &defCtx, &runtime);
++                R5900Context storeCtx{};
++                setRegU32(storeCtx, 4, kImageAddr);
++                setRegU32(storeCtx, 5, kDstAddr);
++                ps2_stubs::sceGsExecStoreImage(rdram, &storeCtx, &runtime);
++                const std::string tag = " (sbp " + std::to_string(sbp) + ")";
++                t.Equals(static_cast<int32_t>(getRegU32Test(storeCtx, 2)), 0, "sceGsExecStoreImage should succeed" + tag);
++
++                const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++                t.Equals(snap.bitbltbuf.sbp, sbp,
++                         "BITBLTBUF.SBP should be the block address passed to sceGsSetDefStoreImage" + tag);
++                t.Equals(static_cast<uint32_t>(snap.bitbltbuf.sbw), 1u, "BITBLTBUF.SBW should be sbw" + tag);
++
++                bool ok = true;
++                uint32_t bad = 0u;
++                for (uint32_t i = 0; i < 256u && ok; ++i)
++                {
++                    uint32_t got = 0u;
++                    std::memcpy(&got, rdram + kDstAddr + i * 4u, sizeof(got));
++                    if (got != (0x44000000u | (sbp << 8u) | i))
++                    {
++                        ok = false;
++                        bad = i;
++                    }
++                }
++                if (!ok)
++                {
++                    uint32_t got = 0u;
++                    std::memcpy(&got, rdram + kDstAddr + bad * 4u, sizeof(got));
++                    t.Fail("sceGsExecStoreImage should return the texels of block " + std::to_string(sbp) +
++                           " (pixel " + std::to_string(bad) + " got " + std::to_string(got) + ")" + tag);
++                }
++                t.IsTrue(std::equal(vramImage.begin(), vramImage.end(), runtime.memory().getGSVRAM()),
++                         "sceGsExecStoreImage should not modify VRAM" + tag);
++            }
++        });
++
++        tc.Run("patch 45: sceGsExecStoreImage honours SSAX/SSAY inside the absolute block", [](TestCase &t)
++        {
++            PS2Runtime runtime;
++            t.IsTrue(runtime.memory().initialize(), "runtime memory initialize should succeed");
++            uint8_t *const rdram = runtime.memory().getRDRAM();
++            std::vector<uint8_t> vramImage(PS2_GS_VRAM_SIZE, 0xA5u);
++            constexpr uint32_t kSbp = 0x13B8u;
++            for (uint32_t y = 0; y < 16u; ++y)
++            {
++                for (uint32_t x = 0; x < 16u; ++x)
++                {
++                    writeReferencePSMCT32Pixel(vramImage, kSbp, 1u, x, y, 0x55000000u | (y << 8u) | x);
++                }
++            }
++            std::memcpy(runtime.memory().getGSVRAM(), vramImage.data(), vramImage.size());
++            constexpr uint32_t kImageAddr = 0x4000u;
++            constexpr uint32_t kDstAddr = 0x6000u;
++            R5900Context defCtx{};
++            setRegU32(defCtx, 4, kImageAddr);
++            setRegU32(defCtx, 5, kSbp);
++            setRegU32(defCtx, 6, 1u);
++            setRegU32(defCtx, 7, 0u);
++            setRegU32(defCtx, 8, 8u);
++            setRegU32(defCtx, 9, 2u);
++            setRegU32(defCtx, 10, 8u);
++            setRegU32(defCtx, 11, 2u);
++            ps2_stubs::sceGsSetDefStoreImage(rdram, &defCtx, &runtime);
++            R5900Context storeCtx{};
++            setRegU32(storeCtx, 4, kImageAddr);
++            setRegU32(storeCtx, 5, kDstAddr);
++            ps2_stubs::sceGsExecStoreImage(rdram, &storeCtx, &runtime);
++            t.Equals(static_cast<int32_t>(getRegU32Test(storeCtx, 2)), 0, "sceGsExecStoreImage should succeed");
++            const GSDebugSnapshot snap = runtime.gs().getDebugSnapshot();
++            t.Equals(snap.bitbltbuf.sbp, kSbp, "BITBLTBUF.SBP should be block 5048");
++            t.Equals(static_cast<uint32_t>(snap.trxpos.ssax), 8u, "TRXPOS.SSAX should be x");
++            t.Equals(static_cast<uint32_t>(snap.trxpos.ssay), 2u, "TRXPOS.SSAY should be y");
++            for (uint32_t i = 0; i < 16u; ++i)
++            {
++                uint32_t got = 0u;
++                std::memcpy(&got, rdram + kDstAddr + i * 4u, sizeof(got));
++                const uint32_t want = 0x55000000u | ((2u + (i >> 3u)) << 8u) | (8u + (i & 7u));
++                if (got != want)
++                {
++                    t.Fail("sceGsExecStoreImage (8,2) 8x2 at block 5048 should return texel " + std::to_string(i) +
++                           " = " + std::to_string(want) + ", got " + std::to_string(got));
++                    break;
++                }
++            }
++        });
++
+         tc.Run("sceGifPkRefLoadImage seeds A+D GIFtag nloop once (no double-count)", [](TestCase &t)
+         {
+             std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);

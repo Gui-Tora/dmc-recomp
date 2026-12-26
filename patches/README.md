@@ -63,8 +63,8 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y tres patches actualmente activos (identificadores
-1–42 y 44). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
+arriba). Los cuarenta y cuatro patches actualmente activos (identificadores
+1–42, 44 y 45). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
 para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
 identificador menos uno:
 
@@ -1033,3 +1033,24 @@ identificador menos uno:
       runtime); el defecto visual de los menús es posterior a la carga (VISUAL_011).
       Documentación: `CDMODULE_001_plain_copy_modes_fno7_alias.md` (este directorio) y
       `analysis/notes/CDMODULE_001_ITEM_RESOURCE_LOADING.md`.
+
+45. `VISUAL_011_gs_image_block_addresses.patch` (convención A — companion
+    `VISUAL_011_gs_image_block_addresses.md`). HLE de libgraph: `sceGsExecLoadImage`/`sceGsExecStoreImage` usan la
+    dirección de bloque que reciben (unidades de 64 palabras, las de `BITBLTBUF.DBP/SBP`) sin multiplicarla por 8.
+    - `sceGsSetDefLoadImage@0x100CC0` y `sceGsSetDefStoreImage@0x100EA8` del ELF guardan `dbp`/`sbp` sin escalar en
+      `BITBLTBUF`; el ×8 llevaba cada subida a `(8·dbp) & 0x3FFF` mientras el juego dibujaba con `TEX0.CBP = dbp`.
+    - Backport mínimo (2 líneas) de upstream `ccc1655f` (PR #359); no incorpora su cambio de formato de `GsImageMem`
+      (la estructura Store de esta libgraph mide 0x70 bytes y no coincide con la que supone upstream). Retirar al
+      actualizar a un upstream que contenga `ccc1655f`.
+    - `ps2xTest`: 6 tests `patch 45:` en `ps2_gs_tests.cpp` (dirección absoluta en VRAM con el swizzle de referencia,
+      StoreImage desde datos escritos directamente en VRAM); fallan sobre el vendor anterior.
+    - Validación:
+      - `patched_commit` `3438c02e` reproducido por `apply_patchset()`;
+      - suite con las mismas fallas por nombre que la referencia del 44;
+      - en el juego, solo en una compilación de pruebas con el parche 43 (GS por GPU y por CPU):
+        inventario (estrella, amuleto, nombres, iconos, marcos), logo CAPCOM y pantalla de carga de la
+        tarjeta de memoria corregidos; oficina idéntica; PSS y CDMODULE sin cambios.
+    - Limitaciones: `Vram_clr` pasa a borrar los 4 MB (antes 512 KB), sin observación separada; `Color_edit_disp`
+      (StoreImage, depuración) no ejecutado.
+      Documentación: `VISUAL_011_gs_image_block_addresses.md` (este directorio) y
+      `analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md`.
