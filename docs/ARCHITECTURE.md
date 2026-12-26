@@ -1,6 +1,6 @@
 # Architecture
 
-Describes `master` at `fed3860`. Names of files under `vendor/PS2Recomp` refer to the patched checkout that
+Describes `master` with 45 PS2Recomp patches. Names of files under `vendor/PS2Recomp` refer to the patched checkout that
 `pipeline.py bootstrap` creates.
 
 ## Overview
@@ -97,12 +97,11 @@ in `ps2xIOP`:
 
 | Service | Scope |
 |---|---|
-| CDMODULE | Disc reads, resource loading and movie streaming |
+| CDMODULE | Disc reads, resource loading (plain copies with modes 0, 1 and 5, and item reads through function 7) and movie streaming |
 | TSNDDRVM | Streamed cutscene voice (XAG): state, volume and fades. Music and sound effects are not implemented |
 | libsd | Movie sound output through SPU2 ADMA, optional |
 
 Active audio streams go through a mixer clocked by guest time.
-<!-- AFTER PATCH 44-47: patch 44 adds plain copy modes 0 and 5, and function 7, to CDMODULE (mode 1 already works). -->
 
 ### Checkpoints
 
@@ -110,7 +109,7 @@ A `.dmck` file stores guest memory and the state of each subsystem so that devel
 It can only be taken when the scheduler reaches a safe point, and its compatibility identity is independent of the
 executable build. A checkpoint also preserves mistakes made by the build that wrote it, so fixes have to be confirmed
 from a cold boot or a new checkpoint.
-<!-- AFTER PATCH 44-47: checkpoints written before patch 47 may not hold a valid VU0 R register. -->
+<!-- AFTER PATCH 47: checkpoints written before patch 47 may not hold a valid VU0 R register. -->
 
 ## Reproducibility
 

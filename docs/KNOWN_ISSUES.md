@@ -1,19 +1,28 @@
 # Known issues
 
-State of `master` at `fed3860`. **The game is not playable.** Problems of VU1 itself are in
+State of `master` with 45 PS2Recomp patches. **The game is not playable.** Problems of VU1 itself are in
 [vu1/VU1_KNOWN_LIMITATIONS.md](vu1/VU1_KNOWN_LIMITATIONS.md).
 
 ## Defects with a fix that is not published yet
 
-These defects are present in `master`. Fixes have been written and tested locally, and are waiting for review and
-integration.
+This defect is present in `master`. A fix has been written and tested locally, and is waiting for review and integration.
 
 | Visible effect | Cause |
 |---|---|
-| Status menu: some names, icons and item pictures are missing or wrong | The emulated disc module rejects plain copies with modes 0 and 5, ignores the item-read request (function 7) and can report the size of an earlier read. The HLE of `sceGsExecLoadImage` multiplies by 8 an address that is already in the right unit |
-| Characters and objects are too bright in some scenes | When the requested scale is zero, the HLE of `sceVu0ScaleVector` takes the scale from an unrelated register |
 | Fire, smoke, sparks and dust are missing or wrong | `VRNEXT` does not write its result, and the VU0 random register is kept per thread instead of once for VU0 |
-<!-- AFTER PATCH 44-47: patches 44 and 45 fix the first row, 46 the second, 47 the third. Delete this section after checking each effect from a cold boot of the merged build, and keep whatever remains open. -->
+<!-- AFTER PATCH 47: delete this section, add patch 47 to the next one, and keep whatever remains open. -->
+
+## Recent corrections
+
+The causes below are fixed in `master`. Before integration they were checked in test builds that also contained the
+experimental patch 43, so the last column states separately what is known for the software GS of `master`.
+
+| Patches | Corrects | Checked in test builds | Software GS |
+|---|---|---|---|
+| 44, 45 | Missing or wrong names, icons and item pictures in the status menu; CAPCOM logo; memory card loading screen | Resource loads match the original running in PCSX2. The menu, the logo and the loading screen were seen complete | Checked on 26 December 2026: the item menu and the Vital Star and Amulet pictures are complete in English and Spanish. In a captured frame the Vital Star and its palette are equal to the disc data. The same script on the 42-patch version shows the defect |
+| 46 | Characters and objects too bright near lights that should not reach them | Faces, hair, sword and overall lighting in the office cutscene agree with a PCSX2 recording. Dante's coat is still 12–39 % lighter than in PCSX2, on almost black values; the cause is unknown. Vulkan GS only | Checked on 26 December 2026: with the patch, Dante and Trish are close to PCSX2 in three frames of the office cutscene; without it their faces are 7 to 9 times too bright |
+
+Not checked: the game-over, save, mission-end and results screens, and the contents of a map.
 
 ## Playability
 
@@ -69,10 +78,11 @@ validated with it, and it has not been checked with a formal race detector.
 ## Checkpoints
 
 - They are a development tool, not a save system. Saving is refused when the machine is not at a safe point.
+- Resources loaded wrongly before patches 44 and 45 stay wrong in files saved by those builds.
 - Files from before patches 26–27 keep the old display setup and look worse; create a new one from a cold boot.
 - Files from before patch 42 do not store the video mode. Use `PS2X_SCHED_VBLANK_HZ=50` with them.
 - Executables from before patch 42 reject files saved by newer ones.
-<!-- AFTER PATCH 44-47: add that checkpoints from before patch 47 may lack a valid VU0 R register, and that resources loaded wrongly before patches 44-45 stay wrong in old files. -->
+<!-- AFTER PATCH 47: add that checkpoints from before patch 47 may lack a valid VU0 R register. -->
 
 ## Build and platform
 
@@ -82,7 +92,7 @@ validated with it, and it has not been checked with a formal race detector.
   [BUILDING.md](BUILDING.md#release-build).
 - Only Windows 11 x64 with Visual Studio 2022, and only the executable listed in
   [BUILDING.md](BUILDING.md#requirements), have been tested.
-- `ps2x_tests` has 8 known failures with 42 patches; see [BUILDING.md](BUILDING.md#tests).
+- `ps2x_tests` has 8 known failures when built with Visual Studio and 10 with Ninja; see [BUILDING.md](BUILDING.md#tests).
 
 ## Reporting
 

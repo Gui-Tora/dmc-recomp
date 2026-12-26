@@ -63,7 +63,10 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y dos patches actualmente activos:
+arriba). Los cuarenta y cinco patches actualmente activos (identificadores
+1–42 y 44–46). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
+para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
+identificador menos uno:
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
    local): servicio HLE mínimo de lectura de CD para Devil May Cry
@@ -1008,3 +1011,68 @@ arriba). Los cuarenta y dos patches actualmente activos:
       del host siguen pudiendo recortar.
       Documentación: `SCHED_PAL_004_video_profile_sched_v2.md` (este directorio) y
       `analysis/notes/SCHED_PAL_VIDEO_PROFILE.md`.
+
+<!-- Fin de la lista 1–42. Este comentario separa las listas para que Markdown muestre 44 y no 43. -->
+
+44. `CDMODULE_001_plain_copy_modes_fno7_alias.patch` (convención A — companion
+    `CDMODULE_001_plain_copy_modes_fno7_alias.md`). CDMODULE: lecturas simples con la semántica de
+    `CdReadProc@0x7E0` del IRX.
+    - `mode` sin `&2` ni `&8` (0, 1, 5) es la misma copia al EE.
+    - `fno=7` (`CdItemRead`) es alias de `fno=2` (tabla `0x2798`, entrada `0x18B4`).
+    - `EE_TransSize` vale 0 al empezar cada lectura bien formada (`0x838`), así que `fno=8` nunca devuelve el tamaño
+      de la lectura anterior.
+    - Dos campos genéricos en `CdModuleBindings` (`plainCopySelectBits`, `readAliasFunction`), con valor 0 por
+      defecto; solo el perfil de DMC los activa (`0x0A`, `7`). Los logs indican el `fno` real.
+    - `ps2xTest`: 15 tests en `ps2_iop_tests.cpp` (suite `DMC CDMODULE CdReadProc semantics (patch 44)`).
+    - Validación:
+      - el original (PCSX2) confirma destinos, tamaños, `mode=5` y `fno=8`;
+      - `patched_commit` reproducido por `apply_patchset()`;
+      - suite sin regresiones;
+      - en el juego, en una compilación de pruebas con el parche 43 (GS por GPU y por CPU).
+    - Limitaciones: `&8` sin `&2` sigue sin soporte; el `recv` de las RPC `NOWAIT` es síncrono (comportamiento del
+      runtime); el defecto visual de los menús es posterior a la carga (VISUAL_011).
+      Documentación: `CDMODULE_001_plain_copy_modes_fno7_alias.md` (este directorio) y
+      `analysis/notes/CDMODULE_001_ITEM_RESOURCE_LOADING.md`.
+
+45. `VISUAL_011_gs_image_block_addresses.patch` (convención A — companion
+    `VISUAL_011_gs_image_block_addresses.md`). HLE de libgraph: `sceGsExecLoadImage`/`sceGsExecStoreImage` usan la
+    dirección de bloque que reciben (unidades de 64 palabras, las de `BITBLTBUF.DBP/SBP`) sin multiplicarla por 8.
+    - `sceGsSetDefLoadImage@0x100CC0` y `sceGsSetDefStoreImage@0x100EA8` del ELF guardan `dbp`/`sbp` sin escalar en
+      `BITBLTBUF`; el ×8 llevaba cada subida a `(8·dbp) & 0x3FFF` mientras el juego dibujaba con `TEX0.CBP = dbp`.
+    - Backport mínimo (2 líneas) de upstream `ccc1655f` (PR #359); no incorpora su cambio de formato de `GsImageMem`
+      (la estructura Store de esta libgraph mide 0x70 bytes y no coincide con la que supone upstream). Retirar al
+      actualizar a un upstream que contenga `ccc1655f`.
+    - `ps2xTest`: 6 tests `patch 45:` en `ps2_gs_tests.cpp` (dirección absoluta en VRAM con el swizzle de referencia,
+      StoreImage desde datos escritos directamente en VRAM); fallan sobre el vendor anterior.
+    - Validación:
+      - `patched_commit` `3438c02e` reproducido por `apply_patchset()`;
+      - suite con las mismas fallas por nombre que la referencia del 44;
+      - en el juego, en una compilación de pruebas con el parche 43 (GS por GPU y por CPU):
+        inventario (estrella, amuleto, nombres, iconos, marcos), logo CAPCOM y pantalla de carga de la
+        tarjeta de memoria corregidos; oficina idéntica; PSS y CDMODULE sin cambios.
+    - Limitaciones: `Vram_clr` pasa a borrar los 4 MB (antes 512 KB), sin observación separada; `Color_edit_disp`
+      (StoreImage, depuración) no ejecutado.
+      Documentación: `VISUAL_011_gs_image_block_addresses.md` (este directorio) y
+      `analysis/notes/VISUAL_011_GS_IMAGE_BLOCK_ADDRESS.md`.
+
+46. `VISUAL_012A_vu0_scalevector_f12_scale.patch` (convención A — companion
+    `VISUAL_012A_vu0_scalevector_f12_scale.md`). HLE de libvu0: `sceVu0ScaleVector` toma la escala solo de `f12`.
+    - `sceVu0ScaleVector@0x102D80` del ELF es `lqc2 vf4,0(a1); mfc1 t0,f12; qmtc2.ni t0,vf5; vmulx.xyzw vf6,vf4,vf5x;
+      jr ra; sqc2 vf6,0(a0)`: `a2` no es un argumento. El stub usaba `a2` (como float y luego como entero) cuando
+      `f12 == ±0`; en `Set_light_matrix`/`Eff_md_set_light_matrix`, `f12 = Get_light_str = 0` fuera del radio de una
+      luz y `a2` contiene el color de otra luz, así que esas luces aportaban ×40–×58 en vez de 0 (sobreiluminación).
+    - Backport del bloque de `sceVu0ScaleVector` de upstream `ccc1655f` (PR #359), sin el resto de `VU.cpp`. Retirar al
+      actualizar a un upstream que contenga `ccc1655f`.
+    - `ps2xTest`: 5 tests `ScaleVector_*` en `ps2_vu_tests.cpp` (4 discriminantes que fallan sobre el vendor anterior y 1
+      de cobertura de `w`, signos, escalas pequeñas y operandos con alias).
+    - Validación:
+      - `patched_commit` `c0fe8e9e` reproducido por `apply_patchset()`;
+      - suite con las mismas fallas por nombre que la referencia del 45;
+      - en el juego, en una compilación de pruebas con GS por GPU y el 43; comparación con PCSX2:
+         caras, pelo, espada y Trish iguales al original, A ×2–×17;
+      - exe definitivo idéntico píxel a píxel al diagnóstico B (oficina 331/331, castillo
+        248/248); CPU estable; menús e inventario iguales.
+    - Limitaciones: multiplicación con `float` del host (no FMAC de la VU0); el fuego y los efectos aditivos
+      (VISUAL_013) divergen igual con y sin el parche.
+      Documentación: `VISUAL_012A_vu0_scalevector_f12_scale.md` (este directorio) y
+      `analysis/notes/VISUAL_012A_VU0_SCALEVECTOR_LIGHTING.md`.

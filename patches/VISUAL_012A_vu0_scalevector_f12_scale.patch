@@ -1,0 +1,153 @@
+diff --git a/ps2xRuntime/src/lib/Kernel/Stubs/VU.cpp b/ps2xRuntime/src/lib/Kernel/Stubs/VU.cpp
+index b7840d4..4285e17 100644
+--- a/ps2xRuntime/src/lib/Kernel/Stubs/VU.cpp
++++ b/ps2xRuntime/src/lib/Kernel/Stubs/VU.cpp
+@@ -930,16 +930,11 @@ namespace ps2_stubs
+         const uint32_t dstAddr = getRegU32(ctx, 4);
+         const uint32_t srcAddr = getRegU32(ctx, 5);
+         float src[4]{}, out[4]{};
+-        float scale = ctx ? ctx->f[12] : 0.0f;
+-        if (scale == 0.0f)
+-        {
+-            uint32_t raw = getRegU32(ctx, 6);
+-            std::memcpy(&scale, &raw, sizeof(scale));
+-            if (scale == 0.0f)
+-            {
+-                scale = static_cast<float>(getRegU32(ctx, 6));
+-            }
+-        }
++        // Patch 46 (VISUAL_012A): libvu0's sceVu0ScaleVector@0x102D80 is lqc2 vf4,0(a1); mfc1 t0,f12;
++        // qmtc2.ni t0,vf5; vmulx.xyzw vf6,vf4,vf5x; jr ra; sqc2 vf6,0(a0). The scale is f12 alone and a2 is not
++        // an argument: a 0.0f scale (Get_light_str outside a light's radius) must give zero, not a product with
++        // the colour of another light left in a2. Backport of the sceVu0ScaleVector block of upstream ccc1655f.
++        const float scale = ctx ? ctx->f[12] : 0.0f;
+ 
+         if (readVuVec4f(rdram, srcAddr, src))
+         {
+diff --git a/ps2xTest/src/ps2_vu_tests.cpp b/ps2xTest/src/ps2_vu_tests.cpp
+index f705c9d..f162529 100644
+--- a/ps2xTest/src/ps2_vu_tests.cpp
++++ b/ps2xTest/src/ps2_vu_tests.cpp
+@@ -153,6 +153,122 @@ void register_ps2_vu_tests()
+                      "MulVector should multiply lanes component-wise");
+         });
+ 
++        tc.Run("ScaleVector_zero_scale_ignores_a2", [](TestCase &t)
++        {
++            // Patch 46 (VISUAL_012A, same case as upstream ccc1655f): libvu0's sceVu0ScaleVector@0x102D80 reads the
++            // scale from f12 only; a stale a2 must not stand in for a 0.0f scale.
++            VuEnv env;
++            writeVec4(env, kA, 2.0f, 4.0f, 6.0f, 8.0f);
++            env.ctx.f[12] = 0.0f;
++            SET_GPR_U32(&env.ctx, 4, kDst);
++            SET_GPR_U32(&env.ctx, 5, kA);
++            SET_GPR_U32(&env.ctx, 6, 0x3F800000u);
++            ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++            float out[4]{};
++            readVec4f(env, kDst, out);
++            t.IsTrue(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f,
++                     "ScaleVector by 0.0f should zero every lane");
++        });
++
++        tc.Run("ScaleVector_zero_scale_light_colour_in_a2_in_place", [](TestCase &t)
++        {
++            // Patch 46 (VISUAL_012A): Set_light_matrix@0x167A88 scales a light colour in place (a0 == a1) by
++            // Get_light_str, which is exactly 0.0f outside the light's radius, while a2 still holds another light's
++            // colour (x = 40.0f).
++            VuEnv env;
++            writeVec4(env, kA, 40.0f, 65.0f, 60.0f, 1.0f);
++            env.ctx.f[12] = 0.0f;
++            SET_GPR_U32(&env.ctx, 4, kA);
++            SET_GPR_U32(&env.ctx, 5, kA);
++            SET_GPR_U32(&env.ctx, 6, 0x42200000u);
++            ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++            float out[4]{};
++            readVec4f(env, kA, out);
++            t.IsTrue(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f,
++                     "an out-of-range light must contribute nothing");
++        });
++
++        tc.Run("ScaleVector_negative_zero_and_values_use_f12", [](TestCase &t)
++        {
++            // Patch 46 (VISUAL_012A): -0.0f is a zero scale too (signed zeros, as vmulx gives), never a2.
++            VuEnv env;
++            writeVec4(env, kA, 1.0f, -2.0f, 3.0f, -4.0f);
++            env.ctx.f[12] = -0.0f;
++            SET_GPR_U32(&env.ctx, 4, kDst);
++            SET_GPR_U32(&env.ctx, 5, kA);
++            SET_GPR_U32(&env.ctx, 6, 0x437F0000u);
++            ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++            float out[4]{};
++            readVec4f(env, kDst, out);
++            t.IsTrue(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f && out[3] == 0.0f &&
++                         std::signbit(out[0]) && !std::signbit(out[1]),
++                     "a -0.0f scale yields signed zeros, never a2");
++            env.ctx.f[12] = -0.5f;
++            ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++            readVec4f(env, kDst, out);
++            t.IsTrue(nearlyEqual(out[0], -0.5f) && nearlyEqual(out[1], 1.0f) && nearlyEqual(out[2], -1.5f) &&
++                         nearlyEqual(out[3], 2.0f),
++                     "ScaleVector scales all four lanes by f12");
++        });
++
++        tc.Run("ScaleVector_zero_scale_ignores_any_a2_bit_pattern", [](TestCase &t)
++        {
++            // Patch 46 (VISUAL_012A): the old fallback read a2 as a float and then as an integer. a2 is not an
++            // argument of 0x102D80, so no value left in it (light colours, an integer, a pointer, garbage, NaN bits)
++            // may change a 0.0f result. The destination is pre-filled to prove it is written.
++            const uint32_t a2Values[] = {0x3F400000u, 0x437F0000u, 0x42680000u, 0x00000080u,
++                                         0x005DB3A0u, 0x12345678u, 0x40490FDBu, 0xFFFFFFFFu};
++            bool ok = true;
++            for (uint32_t a2 : a2Values)
++            {
++                VuEnv env;
++                writeVec4(env, kA, 58.0f, 66.0f, 57.0f, 1.0f);
++                writeVec4(env, kDst, 7.0f, 7.0f, 7.0f, 7.0f);
++                env.ctx.f[12] = 0.0f;
++                SET_GPR_U32(&env.ctx, 4, kDst);
++                SET_GPR_U32(&env.ctx, 5, kA);
++                SET_GPR_U32(&env.ctx, 6, a2);
++                ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++                float out[4]{};
++                readVec4f(env, kDst, out);
++                for (int i = 0; i < 4; ++i)
++                {
++                    ok = ok && out[i] == 0.0f && !std::signbit(out[i]);
++                }
++            }
++            t.IsTrue(ok, "a 0.0f scale must give +0.0f in every lane whatever a2 holds");
++        });
++
++        tc.Run("ScaleVector_scales_xyzw_by_f12_positive_negative_small_and_in_place", [](TestCase &t)
++        {
++            // Patch 46 (VISUAL_012A): vmulx.xyzw scales w as well (unlike sceVu0ScaleVectorXYZ), a2 is ignored for
++            // non-zero scales too, and lqc2 reads the source before sqc2 writes the destination, so a0 == a1 is
++            // scaled exactly once. Power-of-two scales keep every product exact (no rounding-mode question).
++            const float scales[] = {2.0f, -4.0f, 0.5f, std::ldexp(1.0f, -20), -std::ldexp(1.0f, -20), 1024.0f};
++            const float src[4] = {3.0f, -5.0f, 1024.0f, 0.5f};
++            bool ok = true;
++            for (float s : scales)
++            {
++                for (int inPlace = 0; inPlace < 2; ++inPlace)
++                {
++                    VuEnv env;
++                    writeVec4(env, kA, src[0], src[1], src[2], src[3]);
++                    env.ctx.f[12] = s;
++                    SET_GPR_U32(&env.ctx, 4, inPlace ? kA : kDst);
++                    SET_GPR_U32(&env.ctx, 5, kA);
++                    SET_GPR_U32(&env.ctx, 6, 0x42200000u);
++                    ps2_stubs::sceVu0ScaleVector(env.rdram.data(), &env.ctx, &env.runtime);
++                    float out[4]{};
++                    readVec4f(env, inPlace ? kA : kDst, out);
++                    for (int i = 0; i < 4; ++i)
++                    {
++                        ok = ok && out[i] == src[i] * s;
++                    }
++                }
++            }
++            t.IsTrue(ok, "ScaleVector must give src * f12 in x, y, z and w, also in place");
++        });
++
+         tc.Run("ScaleVectorXYZ_scales_xyz", [](TestCase &t)
+         {
+             VuEnv env;

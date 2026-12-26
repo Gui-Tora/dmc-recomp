@@ -5,11 +5,11 @@ interpreter.
 
 | Version | What this document says about it | Published |
 |---|---|---|
-| `master` (`fed3860`, 42 PS2Recomp patches) | Everything below, unless a section says otherwise | Yes |
+| `master` (45 PS2Recomp patches) | Everything below, unless a section says otherwise | Yes |
 | GPU GS branch, local revision "R5" | Same VU1 code; only the consumer of the GIF packets changes | An earlier stage is on `experiment/gs-vulkan-spike`; R5 itself is not published |
 | SIMD prototype | Changes how FMAC instructions are emitted, not this architecture. See [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | No |
 
-<!-- AFTER PATCH 44-47: update the commit and patch count; if `experiment/gs-vulkan` is published, link it and drop "R5 itself is not published". -->
+<!-- AFTER PATCH 47: update the patch count; if `experiment/gs-vulkan` is published, link it and drop "R5 itself is not published". -->
 
 Source paths are relative to `ps2xRuntime/src/lib/` in PS2Recomp **with this project's patches applied**
 ([patches/README.md](../../patches/README.md)). The compiled path comes from patch 19
