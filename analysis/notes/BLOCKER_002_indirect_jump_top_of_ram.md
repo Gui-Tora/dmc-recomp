@@ -711,45 +711,17 @@ en este archivo y en el MANIFEST del checkpoint.
 
 **HECHO** — comprobado directamente en esta máquina/sesión:
 
-- No hay ejecutable `pcsx2*.exe` en `Program Files`, `Program Files (x86)`,
-  registro de Windows (`Uninstall`), accesos directos del Menú Inicio ni
-  del Escritorio.
-- Búsqueda recursiva completa de `C:\` por `*pcsx2*` sin resultados (además
-  de las comprobaciones anteriores).
-- **Sí existe** una carpeta de datos de usuario de PCSX2 real y usada
-  anteriormente: `C:\Users\chris\OneDrive\Documentos\PCSX2\` (sincronizada
-  vía OneDrive), con `memcards/` (`card 1.ps2` de 34MB, `Mcd002.ps2` de
-  8.6MB, ambas de 2024-09-25), `inis/PCSX2.ini`, `logs/`, `sstates/`, y un
-  volcado de crash (`crash-2024-08-08-01-40-58-665.dmp`) — confirma uso
-  real de PCSX2 en el pasado, no una instalación nunca usada.
-- `inis/PCSX2.ini` contiene explícitamente: `Bios = E:\PS2Emulator\bios\ps2_bios`
-  — el BIOS (y muy probablemente la instalación de PCSX2 misma) vive en una
-  unidad `E:\`.
-- La carpeta local `bios/` dentro de la carpeta de datos de PCSX2 está
-  **vacía**.
-- `Get-Volume`/`Get-CimInstance Win32_LogicalDisk`/`Get-Disk` confirman que
-  esta sesión solo tiene **un disco físico montado (1TB, letra `C:`)**. No
-  existe `D:` ni `E:` accesible ahora mismo, pese a que el prompt de
-  sistema de esta sesión lista `D:\` como directorio de trabajo adicional.
-- No se encontró ninguna ISO del juego en ningún sitio buscado —
-  `original/` solo contiene el ELF ya extraído (`SLES_503.58`), 
-  `SYSTEM.CNF`, y dos carpetas `mc0/`/`mc1/` vacías (del propio recomp, no
-  de PCSX2).
+- PCSX2 no está instalado en el equipo; sí existe una carpeta de datos de
+  una instalación anterior.
+- Su configuración apunta a un BIOS situado en otra unidad, que no está
+  conectada.
+- No se encontró ninguna ISO del juego: `original/` solo contiene el ELF ya
+  extraído (`SLES_503.58`) y `SYSTEM.CNF`.
 
 **INFERENCIA** (no confirmado, pero se sigue directamente de lo anterior):
 
-- La instalación de PCSX2 + BIOS + posiblemente la ISO del juego residen en
-  una unidad externa/secundaria (`E:\PS2Emulator\...`) que no está conectada
-  o montada en esta sesión/máquina ahora mismo.
-- La carpeta `Documentos\PCSX2` bajo OneDrive sincroniza configuración pero
-  NO el propio ejecutable ni el BIOS (archivos grandes/binarios,
-  probablemente excluidos de la sincronización o simplemente nunca
-  copiados ahí).
-
-**HIPÓTESIS**: ninguna todavía — no hay suficiente información para
-especular sobre por qué `E:` no está disponible (¿unidad externa
-desconectada? ¿esta sesión corre en una máquina/VM distinta a la que
-normalmente tiene esa unidad?).
+- PCSX2, el BIOS y posiblemente la ISO residen en una unidad externa que no
+  está montada en esta sesión.
 
 **Bloqueado**: no se puede continuar FASE F.1 sin (a) acceso a un PCSX2
 ejecutable, (b) un BIOS PS2 legítimo, y (c) la ISO completa del juego (o
@@ -780,16 +752,10 @@ del usuario.
 **(b) y (c) siguen bloqueados**: sin BIOS PS2 ni ISO del juego en ningún
 sitio de esta máquina. Un BIOS de PS2 es firmware con copyright que debe
 volcarse desde la consola física del usuario — no se puede descargar ni
-generar. Pendiente de que el usuario lo aporte (o indique que el `E:\`
-original vuelve a estar disponible).
+generar. Pendiente de que el usuario lo aporte.
 
-**Actualización — (b) y (c) resueltos.** Usuario aportó varios BIOS en
-`C:\Users\chris\Documents\PCSX2\bios\ps2-bios-all-bios\` (incluye variantes
-PAL: `PS2 Bios 30004R V6 Pal.bin`, `SCPH-70004_BIOS_V12_PAL_200.BIN`) y la
-ISO completa en
-`C:\Users\chris\Documents\PCSX2\roms\Devil may Cry 2001\Devil May Cry 2001.iso`
-(región Europa, `EnFrDeEsIt`, 4.698.767.360 bytes), más un `.chd` y `.cue`
-del mismo disco.
+**Actualización — (b) y (c) resueltos.** El usuario aportó un BIOS PAL y la
+ISO completa (región Europa, `EnFrDeEsIt`, 4.698.767.360 bytes).
 
 **HECHO** — verificado montando la ISO (`Mount-DiskImage`) e inspeccionando
 directamente:
@@ -2338,7 +2304,7 @@ documentada en `patches/README.md`.
 
 Ejecutado directamente (no vía `pipeline.py run`, por la limitación de
 J.2) con `PS2X_CD_IMAGE` apuntando a la ISO ya usada como oráculo en
-FASE F/H (`Devil May Cry 2001.iso`, `C:\Users\chris\Documents\PCSX2\roms\...`),
+FASE F/H (la misma imagen de disco PAL),
 `cwd=original/`, `argv[1]=SLES_503.58`. Dos ejecuciones: 45 s y 100 s.
 
 **HECHO — la RPC deja de ser unhandled**: en ambos logs,
