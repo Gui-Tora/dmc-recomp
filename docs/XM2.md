@@ -6,8 +6,8 @@ It is not `master`, it is not supported, and other documents of this branch desc
 
 > **State.** The patched PS2Recomp sources were compared with those compiled for XM2: they are equal except for two comments. The VU1
 > generator was checked against the files compiled for XM2. On 28 December 2026 the runtime
-> sources changed by patches 48 to 52 and the twelve VU1 units were compiled from this branch and linked with the remaining objects of XM2. From an
-> office checkpoint, 98,785 VU1 calls equalled the interpreter's, and a one-minute run stayed at 50.0 fields/s.
+> sources changed by patches 48 to 52 and the twelve VU1 units were compiled from this branch and linked with the remaining objects of XM2. From a
+> castle checkpoint, 98,785 VU1 calls equalled the interpreter's, and a one-minute run stayed at 50.0 fields/s.
 > **A complete build from a clean clone has not been made.** The steps below
 > come from the scripts and from the incremental builds used during development.
 
