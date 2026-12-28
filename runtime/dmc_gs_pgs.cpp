@@ -1,11 +1,12 @@
-// PERF_012/013 (experimental, opt-in): paraLLEl-GS as the GS of DMC-Recomp, runtime side. No vendor change:
+// PERF_012/013/014A (experimental, opt-in): paraLLEl-GS as the GS of DMC-Recomp, runtime side.
 //  * GIF: an own GifArbiter is installed with PS2Memory::setGifArbiter (public). Its process function forwards every
 //    raw packet to paraLLEl-GS on the packet's real PATH, in the arbiter's processing order. The software frontend
 //    receives no packet. paraLLEl-GS keeps GIF tag state per PATH across packets.
-//    The arbiter's process function has no PATH argument (ps2_runtime.cpp discards it); the PATH is recovered by
-//    locating the packet in the arbiter's own queue through a layout mirror of GifArbiter (static_assert on size).
-//    This is the fragile part (candidate vendor patch 43, NOT applied). PERF_013: a packet whose PATH cannot be
-//    recovered is NOT sent (it used to go to PATH3): explicit error, counted, the stream is marked unreliable.
+//    The arbiter's process function has no PATH argument; since PERF_014A the PATH (and the DIRECTHL / IMAGE flags)
+//    come from vendor patch 43 (PERF_014A_gif_arbiter_packet_info: gifArbiterCurrentPacket(), valid only during the
+//    synchronous delivery by GifArbiter::drain()). The former layout mirror of GifArbiter and the queue search are
+//    gone. A packet delivered without an identity is NOT sent (never PATH3 by default): explicit error, counted, the
+//    stream is marked unreliable.
 //  * Privileged registers: PS2Memory::gs() (GSRegisters); stub pseudo-registers 0x59-0x5f found in the GIF stream
 //    are applied to it with the frontend's semantics. SMODE1/SRFSH/SYNCH1/SYNCH2/SYNCV: PAL kernel values when 0.
 //  * SIGNAL/FINISH/LABEL: paraLLEl-GS' SignalInterface updates CSR/SIGLBLID (game thread, inside gif_transfer).
@@ -22,9 +23,9 @@
 //    scanout therefore shows the registers as of the last GIF packet. DMC_PGS_FALLBACK=0 disables it.
 //  * Scanout accounting (PERF_013R): a tick is claimed by the core under the GS mutex (dmcpgs::ScanResult); a tick is
 //    marked as scanned out here only when the core consumed it. A fallback without a free slot does not consume it.
-//  * Test injections (PERF_013R: shutdown at tick, fence delay, fallback only, fallback race, GIF gap) exist only in
-//    builds with DMC_PGS_TEST_HOOKS (CMake option, OFF by default); a normal build ignores DMC_PGS_TEST_* variables
-//    and says so.
+//  * Test injections (PERF_013R: shutdown at tick, fence delay, fallback only, fallback race, GIF gap; PERF_014A: GIF
+//    stream digest) exist only in builds with DMC_PGS_TEST_HOOKS (CMake option, OFF by default); a normal build
+//    ignores DMC_PGS_TEST_* variables and says so.
 //  * Checkpoint: at the first GIF packet the guest VRAM and the frontend's register state are imported. Checkpoint
 //    SAVE is refused while the GPU GS is active (the guest VRAM lives in GPU memory; GetTransferSnapshot reports a
 //    pending local->host transfer so the safe-point gate refuses, and an explicit line says why).
@@ -40,6 +41,7 @@
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
+#include "runtime/gs/ps2_gif_arbiter_packet.h" // vendor patch 43 (PERF_014A)
 #include "raylib.h"
 
 #include <atomic>
@@ -57,15 +59,6 @@
 
 namespace
 {
-// Layout mirror of GifArbiter (ps2_gif_arbiter.h: m_processFn then m_queue). Checked by size; validated at run time
-// on every lookup (data pointer identity).
-struct GifArbiterMirror
-{
-    GifArbiter::ProcessPacketFn processFn;
-    std::vector<GifArbiterPacket> queue;
-};
-static_assert(sizeof(GifArbiterMirror) == sizeof(GifArbiter), "GifArbiter layout changed: PATH recovery invalid");
-
 using A64 = std::atomic<uint64_t>;
 struct Counters // atomics: written by the game, render or worker thread, read by the watchdog
 {
@@ -94,7 +87,6 @@ struct State
     PS2Runtime *rt = nullptr;       // install time and game thread only
     GSRegisters *regs = nullptr;    // lives in PS2Memory, which outlives the GS (and this backend)
     GifArbiter arbiter;
-    size_t cursor = 0;              // game thread
     std::atomic<bool> imported{false};
     std::atomic<bool> streamUnreliable{false};
     std::atomic<uint64_t> lastScanTick{UINT64_MAX};
@@ -375,21 +367,72 @@ void fallbackScanout()
 bool fallbackVeto(uint64_t tick) { return st().gameIntentTick.load() >= tick; }
 
 // --- GIF from the arbiter ----------------------------------------------------------------------------------------
-int recoverPath(const uint8_t *data)
+// Identity of the packet being delivered (vendor patch 43). path < 0: no identity (the callback was not called by
+// GifArbiter::drain() on this thread); such a packet is rejected, never sent on a guessed PATH.
+struct PacketId
 {
-    State &S = st();
-    const auto &q = reinterpret_cast<const GifArbiterMirror *>(&S.arbiter)->queue;
-    if (S.cursor < q.size() && q[S.cursor].data.data() == data)
-        return static_cast<int>(q[S.cursor++].pathId);
-    for (size_t i = 0; i < q.size(); ++i)
-        if (q[i].data.data() == data)
-        {
-            S.cursor = i + 1;
-            return static_cast<int>(q[i].pathId);
-        }
-    S.cursor = 0;
-    return -1;
+    int path = -1;
+    bool directHl = false, image = false;
+};
+PacketId identifyPacket()
+{
+    PacketId id;
+    GifArbiterPacketInfo info;
+    if (gifArbiterCurrentPacket(info))
+    {
+        id.path = static_cast<int>(info.pathId);
+        id.directHl = info.path2DirectHl;
+        id.image = info.path3Image;
+    }
+    return id;
 }
+
+#ifdef DMC_PGS_TEST_HOOKS
+// DMC_PGS_TEST_GIF_DIGEST=1 (test builds only, PERF_014A): digest of the GIF stream the arbiter delivers, for an exact
+// comparison between builds. Per PATH: packet count, bytes and a chained FNV-1a 64 hash of the contents; globally: a
+// chained hash of (PATH, DIRECTHL, IMAGE, size, content hash) in delivery order, DIRECTHL / IMAGE counts and packets
+// without identity. Printed (cumulative) before the first packet of every new tick. Game thread only.
+struct GifDigest
+{
+    bool on = false;
+    uint64_t lastTick = UINT64_MAX;
+    uint64_t n[4] = {}, bytes[4] = {}, h[4] = {}, g = 0, dhl = 0, img = 0, noId = 0, total = 0;
+} g_digest;
+uint64_t fnv(const uint8_t *d, size_t n, uint64_t h = 1469598103934665603ull)
+{
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ d[i]) * 1099511628211ull;
+    return h;
+}
+void digestPacket(uint64_t tick, const PacketId &id, const uint8_t *data, uint32_t size)
+{
+    GifDigest &D = g_digest;
+    if (tick != D.lastTick)
+    {
+        if (D.lastTick != UINT64_MAX)
+            std::fprintf(stderr, "[PGS:digest] tick=%llu total=%llu n=[%llu,%llu,%llu] bytes=[%llu,%llu,%llu] dhl=%llu "
+                                 "img=%llu noId=%llu h=[%016llx,%016llx,%016llx] order=%016llx\n",
+                         (unsigned long long)D.lastTick, (unsigned long long)D.total, (unsigned long long)D.n[1],
+                         (unsigned long long)D.n[2], (unsigned long long)D.n[3], (unsigned long long)D.bytes[1],
+                         (unsigned long long)D.bytes[2], (unsigned long long)D.bytes[3], (unsigned long long)D.dhl,
+                         (unsigned long long)D.img, (unsigned long long)D.noId, (unsigned long long)D.h[1],
+                         (unsigned long long)D.h[2], (unsigned long long)D.h[3], (unsigned long long)D.g);
+        D.lastTick = tick;
+    }
+    const uint64_t ch = fnv(data, size);
+    const int p = (id.path >= 1 && id.path <= 3) ? id.path : 0;
+    ++D.total;
+    if (!p)
+        ++D.noId;
+    ++D.n[p];
+    D.bytes[p] += size;
+    const uint64_t rec[3] = {uint64_t(p) | (uint64_t(id.directHl) << 8) | (uint64_t(id.image) << 9), uint64_t(size), ch};
+    D.h[p] = fnv(reinterpret_cast<const uint8_t *>(&rec[1]), 16, D.h[p] ? D.h[p] : 1469598103934665603ull);
+    D.g = fnv(reinterpret_cast<const uint8_t *>(rec), sizeof(rec), D.g ? D.g : 1469598103934665603ull);
+    D.dhl += id.directHl ? 1u : 0u;
+    D.img += id.image ? 1u : 0u;
+}
+#endif
 
 std::atomic<int> g_errPath{0}, g_errOdd{0}, g_errLost{0};
 
@@ -402,7 +445,10 @@ void onArbiterPacket(const uint8_t *data, uint32_t size)
         publishSnapshot();
     }
     const uint64_t tick = S.regs->vsyncTick.load(std::memory_order_acquire);
+    const PacketId pid = identifyPacket();
 #ifdef DMC_PGS_TEST_HOOKS
+    if (g_digest.on)
+        digestPacket(tick, pid, data, size);
     // DMC_PGS_TEST_GIF_GAP=X:N drops every GIF packet from the first packet boundary of tick >= X where all PATHs are
     // between GIFtags until the first such boundary of tick >= X+N: a real interval without GIF traffic while the game
     // keeps running, for the fallback. The tag walk keeps following the dropped packets, so paraLLEl-GS receives a
@@ -423,9 +469,8 @@ void onArbiterPacket(const uint8_t *data, uint32_t size)
         }
         if (S.test.gapState == 1)
         {
-            const int gp = recoverPath(data);
-            if (gp >= 1 && gp <= 3)
-                hwFeed(gp, data, size & ~15u);
+            if (pid.path >= 1 && pid.path <= 3)
+                hwFeed(pid.path, data, size & ~15u);
             ++S.n.testGapDropped;
             return;
         }
@@ -446,13 +491,14 @@ void onArbiterPacket(const uint8_t *data, uint32_t size)
         scanoutTick(tick, false, priv, field);
     }
     S.lastPacketUs.store(dmcpgs::nowUs(), std::memory_order_relaxed);
-    const int path = recoverPath(data);
+    const int path = pid.path;
     if (path < 1 || path > 3)
     {
         ++S.n.pathNotFound;
         S.streamUnreliable.store(true);
-        errorOnce(g_errPath, 5, "[PGS] ERROR: GIF packet (%u bytes) not found in the arbiter queue: PATH unknown, packet "
-                                "NOT sent (the GPU image is no longer reliable; candidate patch 43 removes this case)\n",
+        errorOnce(g_errPath, 5, "[PGS] ERROR: GIF packet (%u bytes) delivered without an arbiter packet identity "
+                                "(not inside GifArbiter::drain() on this thread): PATH unknown, packet NOT sent (the GPU "
+                                "image is no longer reliable)\n",
                   size);
         return;
     }
@@ -973,16 +1019,20 @@ bool dmcStartPgsBackend(PS2Runtime &runtime)
     const bool fallbackRace = envU64("DMC_PGS_TEST_FALLBACK_RACE") != 0;
     if (S.test.fallbackOnly || fallbackRace)
         S.fallbackQuietUs = 0; // no quiet period
+    g_digest.on = envU64("DMC_PGS_TEST_GIF_DIGEST") != 0; // PERF_014A
     char tb[256];
     std::snprintf(tb, sizeof(tb),
-                  " TEST HOOKS BUILD{fenceDelayMs=%u shutdownAtTick=%llu fallbackOnly=%d fallbackRace=%d gifGap=%llu:%llu}",
+                  " TEST HOOKS BUILD{fenceDelayMs=%u shutdownAtTick=%llu fallbackOnly=%d fallbackRace=%d "
+                  "gifGap=%llu:%llu "
+                  "gifDigest=%d}",
                   o.testFenceDelayMs, (unsigned long long)S.test.shutdownAtTick, S.test.fallbackOnly ? 1 : 0,
-                  fallbackRace ? 1 : 0, (unsigned long long)S.test.gapFrom, (unsigned long long)S.test.gapLen);
+                  fallbackRace ? 1 : 0, (unsigned long long)S.test.gapFrom, (unsigned long long)S.test.gapLen,
+                  g_digest.on ? 1 : 0);
     test = tb;
 #else
     // A normal build has no test injection: say so instead of silently ignoring a test variable.
     for (const char *n : {"DMC_PGS_TEST_FENCE_DELAY_MS", "DMC_PGS_TEST_SHUTDOWN_AT_TICK", "DMC_PGS_TEST_FALLBACK_ONLY",
-                          "DMC_PGS_TEST_FALLBACK_RACE", "DMC_PGS_TEST_GIF_GAP"})
+                          "DMC_PGS_TEST_FALLBACK_RACE", "DMC_PGS_TEST_GIF_GAP", "DMC_PGS_TEST_GIF_DIGEST"})
         if (std::getenv(n))
             std::fprintf(stderr, "[PGS] WARNING: %s is set but this build has no test hooks (DMC_PGS_TEST_HOOKS=OFF): "
                                  "ignored\n", n);

@@ -1,0 +1,472 @@
+diff --git a/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter_packet.h b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter_packet.h
+new file mode 100644
+index 0000000..73fc515
+--- /dev/null
++++ b/ps2xRuntime/include/runtime/gs/ps2_gif_arbiter_packet.h
+@@ -0,0 +1,20 @@
++#ifndef PS2_GIF_ARBITER_PACKET_H
++#define PS2_GIF_ARBITER_PACKET_H
++
++// Patch 43: identity of the GIF packet GifArbiter::drain() is delivering right now. A separate header on purpose:
++// ps2_gif_arbiter.h is included by ps2_runtime.h (every generated source), this one only by the code that needs it,
++// so the patch does not change any class layout nor recompile generated code.
++#include "runtime/gs/ps2_gif_arbiter.h"
++
++struct GifArbiterPacketInfo
++{
++    GifPathId pathId = GifPathId::Path3;
++    bool path2DirectHl = false;
++    bool path3Image = false;
++};
++
++// Valid only inside a ProcessPacketFn called by GifArbiter::drain() on the calling thread: fills `out` with the PATH
++// and flags of the packet being delivered and returns true. Outside a delivery it returns false (out untouched).
++bool gifArbiterCurrentPacket(GifArbiterPacketInfo &out) noexcept;
++
++#endif
+diff --git a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+index c289ba0..987653d 100644
+--- a/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
++++ b/ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp
+@@ -1,7 +1,41 @@
+ #include "runtime/gs/ps2_gif_arbiter.h"
++#include "runtime/gs/ps2_gif_arbiter_packet.h"
+ #include <algorithm>
+ #include <cstring>
+ 
++namespace
++{
++    // Patch 43: packet being delivered by drain() on this thread (value copy: the queue may be reallocated by a
++    // nested submit()). Saved and restored around each delivery so nested drains stay correct.
++    struct CurrentPacket
++    {
++        bool active = false;
++        GifArbiterPacketInfo info{};
++    };
++    thread_local CurrentPacket t_current;
++
++    struct CurrentPacketScope
++    {
++        CurrentPacket saved;
++        explicit CurrentPacketScope(const GifArbiterPacket &pkt) : saved(t_current)
++        {
++            t_current.active = true;
++            t_current.info.pathId = pkt.pathId;
++            t_current.info.path2DirectHl = pkt.path2DirectHl;
++            t_current.info.path3Image = pkt.path3Image;
++        }
++        ~CurrentPacketScope() { t_current = saved; }
++    };
++}
++
++bool gifArbiterCurrentPacket(GifArbiterPacketInfo &out) noexcept
++{
++    if (!t_current.active)
++        return false;
++    out = t_current.info;
++    return true;
++}
++
+ GifArbiter::GifArbiter(ProcessPacketFn processFn)
+     : m_processFn(std::move(processFn))
+ {
+@@ -56,6 +90,7 @@ void GifArbiter::drain()
+         auto &pkt = m_queue[i];
+         if (!pkt.data.empty())
+         {
++            const CurrentPacketScope scope(pkt);
+             m_processFn(pkt.data.data(), static_cast<uint32_t>(pkt.data.size()));
+         }
+     }
+diff --git a/ps2xTest/CMakeLists.txt b/ps2xTest/CMakeLists.txt
+index a8a1d4e..a2fd61b 100644
+--- a/ps2xTest/CMakeLists.txt
++++ b/ps2xTest/CMakeLists.txt
+@@ -68,6 +68,7 @@ add_library(ps2_test_lib STATIC
+     src/sched_host_debt_tests.cpp
+     src/sched_vblank_tests.cpp
+     src/sched_checkpoint_tests.cpp
++    src/gif_arbiter_packet_tests.cpp
+ )
+ 
+ target_include_directories(ps2_test_lib PRIVATE
+diff --git a/ps2xTest/src/gif_arbiter_packet_tests.cpp b/ps2xTest/src/gif_arbiter_packet_tests.cpp
+new file mode 100644
+index 0000000..a30a12e
+--- /dev/null
++++ b/ps2xTest/src/gif_arbiter_packet_tests.cpp
+@@ -0,0 +1,354 @@
++// Identity of the GIF packet GifArbiter::drain() is delivering (gifArbiterCurrentPacket, ps2_gif_arbiter_packet.h).
++// The callback can ask for the PATH and the DIRECTHL / IMAGE flags of the packet it receives; outside a delivery the
++// query fails. The arbitration order itself is not changed.
++#include "MiniTest.h"
++#include "runtime/gs/ps2_gif_arbiter.h"
++#include "runtime/gs/ps2_gif_arbiter_packet.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <stdexcept>
++#include <thread>
++#include <vector>
++
++namespace
++{
++    // 32-byte packet: GIFtag (NLOOP=1, FLG) + one QW whose first two bytes carry an id.
++    std::vector<uint8_t> makePacket(uint16_t id, bool imageTag)
++    {
++        std::vector<uint8_t> d(32u, 0u);
++        const uint64_t tag = 1ull | (static_cast<uint64_t>(imageTag ? 2u : 0u) << 58);
++        std::memcpy(d.data(), &tag, sizeof(tag));
++        std::memcpy(d.data() + 16, &id, sizeof(id));
++        return d;
++    }
++
++    uint16_t packetId(const uint8_t *data)
++    {
++        uint16_t id = 0;
++        std::memcpy(&id, data + 16, sizeof(id));
++        return id;
++    }
++
++    struct Submitted
++    {
++        uint16_t id;
++        GifPathId path;
++        bool directHlArg; // value passed to submit()
++        bool imageTag;    // GIFtag FLG == IMAGE
++        bool expectedDirectHl;
++        bool expectedImage;
++    };
++
++    struct Delivered
++    {
++        uint16_t id = 0;
++        uint32_t size = 0;
++        bool haveInfo = false;
++        GifArbiterPacketInfo info{};
++    };
++
++    // Same rule as GifArbiter::drain() (stable_sort with the arbiter's comparator), applied to the submission list:
++    // the expected delivery order, independent of the packet identity.
++    std::vector<uint16_t> referenceOrder(std::vector<Submitted> list)
++    {
++        std::stable_sort(list.begin(), list.end(), [](const Submitted &a, const Submitted &b)
++        {
++            if (a.expectedDirectHl != b.expectedDirectHl || a.expectedImage != b.expectedImage)
++            {
++                if (a.expectedImage && b.expectedDirectHl)
++                    return true;
++                if (a.expectedDirectHl && b.expectedImage)
++                    return false;
++            }
++            return static_cast<uint8_t>(a.path) < static_cast<uint8_t>(b.path);
++        });
++        std::vector<uint16_t> ids;
++        for (const auto &s : list)
++            ids.push_back(s.id);
++        return ids;
++    }
++
++    Submitted submitOne(GifArbiter &arb, std::vector<std::vector<uint8_t>> &keep, uint16_t id, GifPathId path,
++                        bool directHlArg, bool imageTag)
++    {
++        keep.push_back(makePacket(id, imageTag));
++        arb.submit(path, keep.back().data(), static_cast<uint32_t>(keep.back().size()), directHlArg);
++        return {id, path, directHlArg, imageTag, path == GifPathId::Path2 && directHlArg,
++                path == GifPathId::Path3 && imageTag};
++    }
++}
++
++void register_gif_arbiter_packet_tests()
++{
++    MiniTest::Case("GifArbiterPacketInfo", [](TestCase &tc)
++    {
++        tc.Run("no packet identity outside drain()", [](TestCase &t)
++        {
++            GifArbiterPacketInfo info{};
++            info.pathId = GifPathId::Path1;
++            t.IsFalse(gifArbiterCurrentPacket(info), "query before any drain must fail");
++            t.Equals(static_cast<int>(info.pathId), 1, "a failed query leaves the output untouched");
++        });
++
++        tc.Run("every delivered packet reports its PATH, DIRECTHL and IMAGE flags (reordered queue)", [](TestCase &t)
++        {
++            std::vector<Delivered> seen;
++            GifArbiter arb([&](const uint8_t *data, uint32_t size)
++            {
++                Delivered d;
++                d.id = packetId(data);
++                d.size = size;
++                d.haveInfo = gifArbiterCurrentPacket(d.info);
++                seen.push_back(d);
++            });
++            std::vector<std::vector<uint8_t>> keep;
++            std::vector<Submitted> sub;
++            sub.push_back(submitOne(arb, keep, 1, GifPathId::Path3, false, true));  // PATH3 IMAGE
++            sub.push_back(submitOne(arb, keep, 2, GifPathId::Path2, true, false));  // PATH2 DIRECTHL
++            sub.push_back(submitOne(arb, keep, 3, GifPathId::Path1, false, false)); // PATH1
++            sub.push_back(submitOne(arb, keep, 4, GifPathId::Path3, false, false)); // PATH3
++            sub.push_back(submitOne(arb, keep, 5, GifPathId::Path2, false, false)); // PATH2
++            arb.drain();
++            t.Equals(static_cast<uint32_t>(seen.size()), 5u, "all packets delivered");
++            const std::vector<uint16_t> want = referenceOrder(sub);
++            for (size_t i = 0; i < seen.size(); ++i)
++            {
++                const Submitted &s = sub[seen[i].id - 1u];
++                t.Equals(seen[i].id, want[i], "delivery order unchanged");
++                t.IsTrue(seen[i].haveInfo, "identity available inside the callback");
++                t.Equals(static_cast<int>(seen[i].info.pathId), static_cast<int>(s.path), "PATH");
++                t.Equals(seen[i].info.path2DirectHl, s.expectedDirectHl, "DIRECTHL flag");
++                t.Equals(seen[i].info.path3Image, s.expectedImage, "IMAGE flag");
++                t.Equals(seen[i].size, 32u, "size");
++            }
++            GifArbiterPacketInfo after{};
++            t.IsFalse(gifArbiterCurrentPacket(after), "no identity after drain()");
++        });
++
++        tc.Run("flags follow the arbiter rules: DIRECTHL only on PATH2, IMAGE only on PATH3", [](TestCase &t)
++        {
++            std::vector<Delivered> seen;
++            GifArbiter arb([&](const uint8_t *data, uint32_t size)
++            {
++                Delivered d;
++                d.id = packetId(data);
++                d.size = size;
++                d.haveInfo = gifArbiterCurrentPacket(d.info);
++                seen.push_back(d);
++            });
++            std::vector<std::vector<uint8_t>> keep;
++            std::vector<Submitted> sub;
++            sub.push_back(submitOne(arb, keep, 1, GifPathId::Path1, true, true));  // DIRECTHL arg + IMAGE tag on PATH1
++            sub.push_back(submitOne(arb, keep, 2, GifPathId::Path3, true, false)); // DIRECTHL arg on PATH3
++            sub.push_back(submitOne(arb, keep, 3, GifPathId::Path2, false, true)); // IMAGE tag on PATH2
++            arb.drain();
++            t.Equals(static_cast<uint32_t>(seen.size()), 3u, "all packets delivered");
++            for (const auto &d : seen)
++            {
++                const Submitted &s = sub[d.id - 1u];
++                t.IsTrue(d.haveInfo, "identity available");
++                t.Equals(static_cast<int>(d.info.pathId), static_cast<int>(s.path), "PATH");
++                t.IsFalse(d.info.path2DirectHl, "no DIRECTHL outside PATH2");
++                t.IsFalse(d.info.path3Image, "no IMAGE outside PATH3");
++            }
++        });
++
++        tc.Run("240 mixed packets: exact order, size, content, PATH and flags preserved", [](TestCase &t)
++        {
++            std::vector<Delivered> seen;
++            std::vector<std::vector<uint8_t>> payloads;
++            GifArbiter arb([&](const uint8_t *data, uint32_t size)
++            {
++                Delivered d;
++                d.id = packetId(data);
++                d.size = size;
++                d.haveInfo = gifArbiterCurrentPacket(d.info);
++                seen.push_back(d);
++                payloads.emplace_back(data, data + size);
++            });
++            std::vector<std::vector<uint8_t>> keep;
++            std::vector<Submitted> sub;
++            uint32_t lcg = 12345u;
++            auto next = [&]() { lcg = lcg * 1664525u + 1013904223u; return lcg >> 16; };
++            for (uint16_t id = 1; id <= 240; ++id)
++            {
++                const GifPathId path = static_cast<GifPathId>(1u + next() % 3u);
++                sub.push_back(submitOne(arb, keep, id, path, (next() & 1u) != 0u, (next() % 3u) == 0u));
++            }
++            arb.drain();
++            const std::vector<uint16_t> want = referenceOrder(sub);
++            t.Equals(static_cast<uint32_t>(seen.size()), 240u, "all packets delivered");
++            bool order = seen.size() == want.size(), ident = true, content = true;
++            for (size_t i = 0; i < seen.size() && i < want.size(); ++i)
++            {
++                const Submitted &s = sub[seen[i].id - 1u];
++                order = order && seen[i].id == want[i];
++                ident = ident && seen[i].haveInfo && seen[i].info.pathId == s.path &&
++                        seen[i].info.path2DirectHl == s.expectedDirectHl && seen[i].info.path3Image == s.expectedImage;
++                content = content && seen[i].size == 32u && payloads[i] == keep[seen[i].id - 1u];
++            }
++            t.IsTrue(order, "delivery order equals the arbiter rule (stable_sort) applied to the submissions");
++            t.IsTrue(ident, "every packet reports its own PATH and flags");
++            t.IsTrue(content, "size and bytes unchanged");
++        });
++
++        tc.Run("nested drain of another arbiter restores the outer identity", [](TestCase &t)
++        {
++            std::vector<int> innerPaths;
++            GifArbiter inner([&](const uint8_t *, uint32_t)
++            {
++                GifArbiterPacketInfo i{};
++                innerPaths.push_back(gifArbiterCurrentPacket(i) ? static_cast<int>(i.pathId) : -1);
++            });
++            std::vector<std::vector<uint8_t>> keep;
++            std::vector<int> outerBefore, outerAfter;
++            GifArbiter outer([&](const uint8_t *data, uint32_t)
++            {
++                GifArbiterPacketInfo i{};
++                outerBefore.push_back(gifArbiterCurrentPacket(i) ? static_cast<int>(i.pathId) : -1);
++                if (packetId(data) == 1u)
++                {
++                    submitOne(inner, keep, 100, GifPathId::Path1, false, false);
++                    submitOne(inner, keep, 101, GifPathId::Path3, false, true);
++                    inner.drain();
++                }
++                GifArbiterPacketInfo j{};
++                outerAfter.push_back(gifArbiterCurrentPacket(j) && j.pathId == i.pathId &&
++                                             j.path2DirectHl == i.path2DirectHl && j.path3Image == i.path3Image
++                                         ? static_cast<int>(j.pathId)
++                                         : -1);
++            });
++            submitOne(outer, keep, 1, GifPathId::Path2, true, false);
++            submitOne(outer, keep, 2, GifPathId::Path3, false, false);
++            outer.drain();
++            t.Equals(static_cast<uint32_t>(innerPaths.size()), 2u, "inner packets delivered");
++            t.Equals(innerPaths.size() == 2u ? innerPaths[0] * 10 + innerPaths[1] : -1, 13, "inner identities");
++            t.Equals(static_cast<uint32_t>(outerAfter.size()), 2u, "outer packets delivered");
++            t.IsTrue(outerAfter.size() == 2u && outerAfter[0] == 2 && outerAfter[1] == 3,
++                     "outer identity (PATH and flags) restored after the nested drain and correct for the next packet");
++            GifArbiterPacketInfo after{};
++            t.IsFalse(gifArbiterCurrentPacket(after), "no identity after the outer drain");
++        });
++
++        tc.Run("two independent arbiters on the same thread", [](TestCase &t)
++        {
++            std::vector<int> a, b;
++            GifArbiter arbA([&](const uint8_t *, uint32_t)
++            {
++                GifArbiterPacketInfo i{};
++                a.push_back(gifArbiterCurrentPacket(i) ? static_cast<int>(i.pathId) : -1);
++            });
++            GifArbiter arbB([&](const uint8_t *, uint32_t)
++            {
++                GifArbiterPacketInfo i{};
++                b.push_back(gifArbiterCurrentPacket(i) ? static_cast<int>(i.pathId) : -1);
++            });
++            std::vector<std::vector<uint8_t>> keep;
++            submitOne(arbA, keep, 1, GifPathId::Path1, false, false);
++            submitOne(arbB, keep, 2, GifPathId::Path3, false, false);
++            submitOne(arbA, keep, 3, GifPathId::Path2, false, false);
++            arbB.drain();
++            arbA.drain();
++            t.IsTrue(b.size() == 1u && b[0] == 3, "B reports only its own packet");
++            t.IsTrue(a.size() == 2u && a[0] == 1 && a[1] == 2, "A reports its own packets, unaffected by B");
++        });
++
++        tc.Run("arbiters on different threads keep separate identities; other threads see none", [](TestCase &t)
++        {
++            constexpr int kThreads = 4, kRounds = 300;
++            std::atomic<int> mismatches{0}, delivered{0}, foreignVisible{0};
++            std::atomic<bool> stop{false};
++            // an observer thread that never drains: it must never see a packet identity
++            std::thread observer([&]()
++            {
++                while (!stop.load())
++                {
++                    GifArbiterPacketInfo i{};
++                    if (gifArbiterCurrentPacket(i))
++                        foreignVisible.fetch_add(1);
++                }
++            });
++            std::vector<std::thread> workers;
++            for (int w = 0; w < kThreads; ++w)
++            {
++                workers.emplace_back([&, w]()
++                {
++                    GifArbiter arb([&](const uint8_t *data, uint32_t)
++                    {
++                        GifArbiterPacketInfo i{};
++                        const bool ok = gifArbiterCurrentPacket(i);
++                        // the id encodes the thread and the PATH it was submitted on
++                        const uint16_t id = packetId(data);
++                        if (!ok || static_cast<int>(i.pathId) != (id % 4) || (id >> 4) != static_cast<uint16_t>(w))
++                            mismatches.fetch_add(1);
++                        delivered.fetch_add(1);
++                    });
++                    std::vector<std::vector<uint8_t>> keep;
++                    for (int r = 0; r < kRounds; ++r)
++                    {
++                        keep.clear();
++                        for (int p = 1; p <= 3; ++p)
++                        {
++                            const GifPathId path = static_cast<GifPathId>(p);
++                            keep.push_back(makePacket(static_cast<uint16_t>((w << 4) | p), false));
++                            arb.submit(path, keep.back().data(), 32u, false);
++                        }
++                        arb.drain();
++                    }
++                });
++            }
++            for (auto &th : workers)
++                th.join();
++            stop.store(true);
++            observer.join();
++            t.Equals(delivered.load(), kThreads * kRounds * 3, "every packet delivered");
++            t.Equals(mismatches.load(), 0, "each thread only sees the identity of its own packets");
++            t.Equals(foreignVisible.load(), 0, "a thread outside a delivery never sees an identity");
++        });
++
++        tc.Run("an exception thrown by the callback still clears the identity", [](TestCase &t)
++        {
++            GifArbiter thrower([&](const uint8_t *, uint32_t) { throw std::runtime_error("callback failure"); });
++            std::vector<std::vector<uint8_t>> keep;
++            submitOne(thrower, keep, 1, GifPathId::Path1, false, false);
++            bool caught = false;
++            try
++            {
++                thrower.drain();
++            }
++            catch (const std::runtime_error &)
++            {
++                caught = true;
++            }
++            GifArbiterPacketInfo after{};
++            t.IsTrue(caught, "the exception propagates unchanged");
++            t.IsFalse(gifArbiterCurrentPacket(after), "no identity after the exception");
++        });
++
++        tc.Run("an exception inside a nested drain restores the outer identity", [](TestCase &t)
++        {
++            GifArbiter inner([&](const uint8_t *, uint32_t) { throw std::runtime_error("inner failure"); });
++            std::vector<std::vector<uint8_t>> keep;
++            int outerAfter = -1;
++            GifArbiter outer([&](const uint8_t *, uint32_t)
++            {
++                submitOne(inner, keep, 9, GifPathId::Path1, false, false);
++                try
++                {
++                    inner.drain();
++                }
++                catch (const std::runtime_error &)
++                {
++                }
++                GifArbiterPacketInfo i{};
++                outerAfter = gifArbiterCurrentPacket(i) ? static_cast<int>(i.pathId) : -1;
++            });
++            submitOne(outer, keep, 1, GifPathId::Path3, false, true);
++            outer.drain();
++            t.Equals(outerAfter, 3, "outer identity restored after the inner exception");
++        });
++    });
++}
+diff --git a/ps2xTest/src/main.cpp b/ps2xTest/src/main.cpp
+index df665af..c37f666 100644
+--- a/ps2xTest/src/main.cpp
++++ b/ps2xTest/src/main.cpp
+@@ -27,6 +27,7 @@ void register_pss_sif_libsd_tests();
+ void register_sched_host_debt_tests();
+ void register_sched_vblank_tests();
+ void register_sched_checkpoint_tests();
++void register_gif_arbiter_packet_tests();
+ void reset_ps2_test_function_table();
+ 
+ int main()
+@@ -58,6 +59,7 @@ int main()
+     register_sched_host_debt_tests();
+     register_sched_vblank_tests();
+     register_sched_checkpoint_tests();
++    register_gif_arbiter_packet_tests();
+     int res = MiniTest::Run();
+     std::cout.flush();
+     std::cerr.flush();

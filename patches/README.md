@@ -63,10 +63,8 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y seis patches actualmente activos (identificadores
-1–42 y 44–47). El número de cada entrada es su **identificador histórico**, no su posición en `patches[]`: el 43 está reservado
-para un parche experimental del backend GPU que no forma parte de `master`, así que a partir del 44 la posición es el
-identificador menos uno:
+arriba). Los cuarenta y siete patches actualmente activos en esta rama experimental (identificadores 1–47; en `master`
+falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
    local): servicio HLE mínimo de lectura de CD para Devil May Cry
@@ -1012,7 +1010,25 @@ identificador menos uno:
       Documentación: `SCHED_PAL_004_video_profile_sched_v2.md` (este directorio) y
       `analysis/notes/SCHED_PAL_VIDEO_PROFILE.md`.
 
-<!-- Fin de la lista 1–42. Este comentario separa las listas para que Markdown muestre 44 y no 43. -->
+43. `PERF_014A_gif_arbiter_packet_info.patch` (convención A — companion `PERF_014A_gif_arbiter_packet_info.md`). Árbitro
+    GIF: identidad (PATH, DIRECTHL, IMAGE) del paquete que `GifArbiter::drain()` está entregando, consultable desde el
+    callback. Sustituye al espejo del layout privado de `GifArbiter` que usaba el backend GPU experimental.
+    - `ps2xRuntime/include/runtime/gs/ps2_gif_arbiter_packet.h` (nuevo): `GifArbiterPacketInfo` y
+      `gifArbiterCurrentPacket()`. Lo incluye solo quien lo necesita; `ps2_gif_arbiter.h` (incluido por todo el EE
+      generado) no cambia.
+    - `ps2xRuntime/src/lib/gs/ps2_gif_arbiter.cpp`: contexto `thread_local` publicado con un ámbito RAII alrededor de
+      cada callback de `drain()` (copia previa del PATH y los flags, restauración en drains anidados y excepciones).
+      El orden de arbitraje, los argumentos del callback y el GS software no cambian.
+    - `ps2xTest`: `gif_arbiter_packet_tests.cpp` (9 tests); 581 en total.
+    - No cambia ninguna cabecera incluida por el EE generado: build incremental de 1 objeto del runtime
+      (`ps2_gif_arbiter.cpp`) más la librería y el enlace.
+    - Validación:
+      - `patched_commit` reproducido por `apply_patchset()` desde un clon nuevo;
+      - suite 573/581, las mismas 8 fallas que con 42 parches;
+      - 7 mutaciones del árbitro detectadas;
+      - tráfico GIF, imágenes y ruta software comparados en `analysis/local/PERF_014A_GIF_ARBITER_PATCH43.md`.
+    - Limitaciones: la identidad solo es válida durante el callback síncrono y en el mismo hilo.
+      Documentación: `PERF_014A_gif_arbiter_packet_info.md` (este directorio).
 
 44. `CDMODULE_001_plain_copy_modes_fno7_alias.patch` (convención A — companion
     `CDMODULE_001_plain_copy_modes_fno7_alias.md`). CDMODULE: lecturas simples con la semántica de

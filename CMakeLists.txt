@@ -89,8 +89,9 @@ if(DMC_ENABLE_PGS)
     endif()
     add_library(dmc_gs_pgs STATIC runtime/dmc_gs_pgs.cpp runtime/dmc_pgs_diag.cpp)
     target_link_libraries(dmc_gs_pgs PRIVATE ps2_runtime dmc_pgs_core)
-    # PERF_013R: test injections (forced shutdown, fence delay, fallback only/race, GIF gap) only in test builds. The
-    # definition reaches runtime/dmc_gs_pgs.cpp and runtime/dmc_pgs_diag.cpp only (no generated source).
+    # PERF_013R/014A: test injections (forced shutdown, fence delay, fallback only/race, GIF gap, GIF digest) only in
+    # test builds. The definition reaches runtime/dmc_gs_pgs.cpp and runtime/dmc_pgs_diag.cpp only (no generated
+    # source).
     option(DMC_PGS_TEST_HOOKS "Compile the GPU GS test injections (DMC_PGS_TEST_* variables); never for normal use" OFF)
     if(DMC_PGS_TEST_HOOKS)
         target_compile_definitions(dmc_gs_pgs PRIVATE DMC_PGS_TEST_HOOKS=1)

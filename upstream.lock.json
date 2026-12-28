@@ -173,6 +173,10 @@
       "sha256": "91fa3a7a46205b09808b2d531c2fe8f2305d2de2707c0eb590ebec2b5d87288f"
     },
     {
+      "path": "patches/PERF_014A_gif_arbiter_packet_info.patch",
+      "sha256": "8a55b8da852f8a35772a1c4e12176778d66f2efcf4dc95f42eedf116d95219b3"
+    },
+    {
       "path": "patches/CDMODULE_001_plain_copy_modes_fno7_alias.patch",
       "sha256": "3cf0b3a99593a7501b60d88a1b160aacfbc32ad55663ecd944a2bb197d8e0537"
     },
@@ -195,5 +199,5 @@
     "timestamp": "1700000000 +0000",
     "message": "Apply DMC patchset (see upstream.lock.json: patches[])\n\nGenerated deterministically by scripts/pipeline.py bootstrap. Do not\nedit this commit directly -- edit the source patch file(s) in patches/\nand re-run bootstrap on a fresh vendor checkout instead."
   },
-  "patched_commit": "35ecedab729da56b1625aef4a074ea8f89dd61ba"
+  "patched_commit": "5bae16ae3d090ab57e3c986573d3ff7f835d89d7"
 }
