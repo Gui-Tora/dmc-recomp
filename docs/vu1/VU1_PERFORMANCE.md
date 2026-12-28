@@ -14,7 +14,7 @@ Measured cost of VU1 and the effect of each change.
 | Profile of 17 entries | 7 December | Vulkan spike | [Where the time goes](#where-the-time-goes) | Code yes; summary only |
 | `--fast-flags` | 7 December | Vulkan spike | [Fast flags](#fast-flags-on-the-gpu-gs-spike) | Code and note yes |
 | R5 and R5 + `--fast-flags` | 14 December | Vulkan R5 | [R5](#fast-flags-on-r5) | No |
-| SIMD prototype | 14 December | Vulkan R5 | [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | No |
+| SIMD prototype | 14 December | Vulkan R5 | [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | Generator yes; build and logs no |
 
 ## How to read the numbers
 

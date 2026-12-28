@@ -66,7 +66,7 @@ would prevent the problem. It is proposed, not implemented.
 *Version: local, not published.*
 
 - The combination of the R5 GPU GS and `--fast-flags` exists only locally, although the option itself is in `master`.
-- The SIMD generator is a prototype outside the repository. Its results come from two scenes on one machine.
+- The SIMD generator option (`--simd`) has not been measured with the software GS. Its results come from two scenes on one machine.
 
 ## Maintenance
 
