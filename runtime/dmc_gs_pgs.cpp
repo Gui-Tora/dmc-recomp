@@ -1,37 +1,54 @@
-// PERF_012 (experimental, opt-in): paraLLEl-GS as the GS of DMC-Recomp, runtime side. No vendor change:
+// PERF_012/013 (experimental, opt-in): paraLLEl-GS as the GS of DMC-Recomp, runtime side. No vendor change:
 //  * GIF: an own GifArbiter is installed with PS2Memory::setGifArbiter (public). Its process function forwards every
 //    raw packet to paraLLEl-GS on the packet's real PATH, in the arbiter's processing order. The software frontend
-//    receives no packet, so no primitive is reconstructed on the CPU and the frontend can no longer misparse split
-//    IMAGE packets (PERF_011 §4.3). paraLLEl-GS keeps GIF tag state per PATH across packets.
+//    receives no packet. paraLLEl-GS keeps GIF tag state per PATH across packets.
 //    The arbiter's process function has no PATH argument (ps2_runtime.cpp discards it); the PATH is recovered by
 //    locating the packet in the arbiter's own queue through a layout mirror of GifArbiter (static_assert on size).
-//    This is the fragile part; the clean alternative is a one-line vendor change (candidate patch, NOT applied).
-//  * Privileged registers: PS2Memory::gs() (GSRegisters), which the game writes through the memory map and the
-//    checkpoint restores; stub pseudo-registers 0x59-0x5f found in the GIF stream (parsed with per-PATH tag state)
-//    are applied to it with the frontend's semantics. SMODE1/SRFSH/SYNCH1/SYNCH2/SYNCV are not modelled by the
-//    runtime (0): PAL interlaced kernel values are used when they are 0.
-//  * SIGNAL/FINISH/LABEL: paraLLEl-GS' SignalInterface updates CSR/SIGLBLID with the frontend's semantics, no wait.
-//  * Presentation: a GSRasterBackend installed with GS::setRasterBackend; Present() = flush + vsync + synchronous
-//    GPU->CPU readback (RGBA8) once per VSync tick latched by the window. Skipped ticks are counted, never hidden.
-//  * Checkpoint: at the first GIF packet the guest VRAM (4 MiB, restored by the checkpoint) and the frontend's
-//    register state are imported into paraLLEl-GS (registers the frontend does not keep are listed in the log).
-//  * Anything that still reaches the software frontend in this mode (stub writeRegister draws, native upload chains,
-//    HLE clears, CPU VRAM accesses, local->host) is counted; image uploads are forwarded as GIF, the rest is logged.
+//    This is the fragile part (candidate vendor patch 43, NOT applied). PERF_013: a packet whose PATH cannot be
+//    recovered is NOT sent (it used to go to PATH3): explicit error, counted, the stream is marked unreliable.
+//  * Privileged registers: PS2Memory::gs() (GSRegisters); stub pseudo-registers 0x59-0x5f found in the GIF stream
+//    are applied to it with the frontend's semantics. SMODE1/SRFSH/SYNCH1/SYNCH2/SYNCV: PAL kernel values when 0.
+//  * SIGNAL/FINISH/LABEL: paraLLEl-GS' SignalInterface updates CSR/SIGLBLID (game thread, inside gif_transfer).
+//  * Presentation (PERF_013): the scanout of a VSync tick is made by the game thread, in GIF stream order, at the
+//    first GIF packet after the tick changed (flush + vsync + copy into a ring slot + submit, see dmc_pgs_core.h);
+//    a worker waits for the fence and publishes the pixels. Ticks without GIF traffic are scanned out by the worker
+//    (fallback). The window's Present() only copies the newest published frame: it never touches the GPU, so a
+//    minimised window (raylib stops its loop) no longer stops the GPU pipeline, and the game thread never waits for
+//    the window.
+//  * Fallback registers (PERF_013R): the privileged registers are written by the game thread only (guest stores, GS
+//    stubs, and the scheduler's VBlankStart, which runs on the executor = game thread). The game thread publishes a
+//    snapshot of them after every forwarded GIF packet (seqlock of atomics: it never blocks); the fallback uses that
+//    snapshot (never GSRegisters' plain fields) and FIELD = tick & 1 (EeScheduler's VBlankStart rule). A fallback
+//    scanout therefore shows the registers as of the last GIF packet. DMC_PGS_FALLBACK=0 disables it.
+//  * Scanout accounting (PERF_013R): a tick is claimed by the core under the GS mutex (dmcpgs::ScanResult); a tick is
+//    marked as scanned out here only when the core consumed it. A fallback without a free slot does not consume it.
+//  * Test injections (PERF_013R: shutdown at tick, fence delay, fallback only, fallback race, GIF gap) exist only in
+//    builds with DMC_PGS_TEST_HOOKS (CMake option, OFF by default); a normal build ignores DMC_PGS_TEST_* variables
+//    and says so.
+//  * Checkpoint: at the first GIF packet the guest VRAM and the frontend's register state are imported. Checkpoint
+//    SAVE is refused while the GPU GS is active (the guest VRAM lives in GPU memory; GetTransferSnapshot reports a
+//    pending local->host transfer so the safe-point gate refuses, and an explicit line says why).
+//  * Anything that still reaches the software frontend (stub draws, HLE clears, CPU VRAM reads/writes, local->host)
+//    is reported as an explicit error and counted; image uploads are forwarded as GIF.
+//  * Lifetime: the watchdog and the worker are owned threads, stopped and joined before the backend, the Vulkan
+//    device or PS2Memory go away; nothing here dereferences the scheduler (destroyed before the GS).
 #include "dmc_gs_pgs.h"
 #include "dmc_pgs_core.h"
+#include "dmc_pgs_diag.h"
 
 #include "ps2_runtime.h"
-#include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/ps2_gif_arbiter.h"
+#include "raylib.h"
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,11 +57,8 @@
 
 namespace
 {
-using clk = std::chrono::steady_clock;
-double msSince(clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); }
-
 // Layout mirror of GifArbiter (ps2_gif_arbiter.h: m_processFn then m_queue). Checked by size; validated at run time
-// on every lookup (a packet that cannot be found is counted and sent on PATH index 3).
+// on every lookup (data pointer identity).
 struct GifArbiterMirror
 {
     GifArbiter::ProcessPacketFn processFn;
@@ -52,32 +66,62 @@ struct GifArbiterMirror
 };
 static_assert(sizeof(GifArbiterMirror) == sizeof(GifArbiter), "GifArbiter layout changed: PATH recovery invalid");
 
-struct Stats
+using A64 = std::atomic<uint64_t>;
+struct Counters // atomics: written by the game, render or worker thread, read by the watchdog
 {
-    uint64_t packets[4] = {}, bytes[4] = {}, pathNotFound = 0, oddSize = 0, presents = 0, presentFail = 0,
-             skippedTicks = 0, signals = 0, finishes = 0, labels = 0, pseudoWrites = 0, feSubmits = 0,
-             feTransfers = 0, feUploadBytes = 0, feL2H = 0, feClears = 0, feReadVram = 0, feWriteVram = 0, imports = 0;
-    double gifWorkMs = 0, gifLockMs = 0, gifHandlerMs = 0, presentLockMs = 0, presentFlushMs = 0, presentVsyncMs = 0,
-           presentReadbackMs = 0, presentTotalMs = 0;
+    A64 packets[4] = {}, bytes[4] = {}, pathNotFound{0}, oddSize{0}, signals{0}, finishes{0}, labels{0},
+        pseudoWrites{0}, feSubmits{0}, feTransfers{0}, feUploadBytes{0}, feL2H{0}, feL2HConsume{0}, feClears{0},
+        feReadVram{0}, feWriteVram{0}, imports{0}, presentCalls{0}, presentsNew{0}, presentsRepeat{0},
+        presentsEmpty{0}, checkpointGate{0}, vramSnapshots{0}, visibleLatencyUs{0},
+        droppedLostDevice{0}, presentWaits{0}, presentWaitTimeouts{0}, presentWaitUs{0}, presentsLate{0},
+        presentTimeoutsNoValid{0}, fieldMismatch{0}, snapReadFail{0}, fallbackNoSnapshot{0},
+        fallbackNoSlotRetries{0}, testGapDropped{0};
 };
 
 struct HwPath { bool act = false; uint64_t hi = 0; uint32_t flg = 0, nloop = 0, nreg = 0, loop = 0, reg = 0; };
 
+// Privileged-register snapshot published by the game thread (single writer) for the fallback (reader). Seqlock over
+// atomics: no data race, the writer never blocks, the reader retries a bounded number of times.
+struct RegSnapshot
+{
+    static constexpr int kN = 19; // lo[15], csr, imr, busdir, siglblid
+    std::atomic<uint64_t> seq{0};
+    std::atomic<uint64_t> v[kN] = {};
+};
+
 struct State
 {
-    PS2Runtime *rt = nullptr;
+    PS2Runtime *rt = nullptr;       // install time and game thread only
+    GSRegisters *regs = nullptr;    // lives in PS2Memory, which outlives the GS (and this backend)
     GifArbiter arbiter;
-    size_t cursor = 0;
-    bool imported = false;
-    uint64_t lastPresentTick = UINT64_MAX;
-    std::mutex statsMutex;
-    Stats s, w; // totals, window
-    clk::time_point windowStart = clk::now();
-    HwPath hw[4];
-    GSTransferCommand pendingTransfer{};
+    size_t cursor = 0;              // game thread
+    std::atomic<bool> imported{false};
+    std::atomic<bool> streamUnreliable{false};
+    std::atomic<uint64_t> lastScanTick{UINT64_MAX};
+    std::atomic<uint64_t> gameIntentTick{0}; // the game thread started the scanout of this tick (fallback veto)
+    std::atomic<uint64_t> lastPacketUs{0};
+    HwPath hw[4];                   // game thread
+    GSTransferCommand pendingTransfer{}; // game thread (frontend callbacks)
     bool havePendingTransfer = false;
-    std::string importNote;
-    std::atomic<uint64_t> presentCalls{0};
+    RegSnapshot snap;               // written by the game thread, read by the fallback
+    uint32_t fallbackQuietUs = 40000u;
+    bool fallbackEnabled = true;    // install time
+    Counters n;
+#ifdef DMC_PGS_TEST_HOOKS
+    struct
+    {
+        uint64_t shutdownAtTick = 0, gapFrom = 0, gapLen = 0;
+        int gapState = 0;           // game thread: 0 before, 1 dropping, 2 done
+        bool fallbackOnly = false;
+    } test;
+#endif
+    // watchdog
+    std::mutex wdMutex;
+    std::condition_variable wdCv;
+    bool wdStop = false;
+    std::thread watchdog;
+    std::atomic<bool> shutDown{false};
+    std::mutex shutdownMutex;
 };
 State &st()
 {
@@ -85,10 +129,20 @@ State &st()
     return s;
 }
 
+void errorOnce(std::atomic<int> &count, int limit, const char *fmt, ...)
+{
+    if (count.fetch_add(1) >= limit)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(stderr, fmt, ap);
+    va_end(ap);
+}
+
 // --- privileged registers ----------------------------------------------------------------------------------------
 void applyPseudo(uint8_t addr, uint64_t v)
 {
-    GSRegisters &r = st().rt->memory().gs();
+    GSRegisters &r = *st().regs;
     switch (addr) // same set and semantics as GS::writeRegisterUnlocked (gs_frontend.cpp)
     {
     case 0x59: r.dispfb1 = v; break;
@@ -98,7 +152,7 @@ void applyPseudo(uint8_t addr, uint64_t v)
     case 0x5f: r.bgcolor = v; break;
     default: return;
     }
-    ++st().s.pseudoWrites;
+    ++st().n.pseudoWrites;
 }
 
 // Hardware-view walk (tag state per PATH) used only to find the stub pseudo-registers in the stream.
@@ -145,12 +199,12 @@ void hwFeed(int idx, const uint8_t *d, uint32_t n)
     }
 }
 
-dmcpgs::PrivRegs privFromRuntime(uint32_t &field)
+// Game thread only (the single writer of the plain GSRegisters fields): consistent with the GIF stream. The fallback
+// never calls this; it reads the snapshot below (PERF_013R; B4's fallback read the plain fields from the worker).
+dmcpgs::PrivRegs privFromRegs(uint32_t &field)
 {
-    const GSRegisters &r = st().rt->memory().gs();
+    const GSRegisters &r = *st().regs;
     dmcpgs::PrivRegs p;
-    // SMODE1/SRFSH/SYNCH1/SYNCH2/SYNCV: written by the kernel's SetGsCrt on hardware, not modelled by the runtime
-    // (0 there). PAL interlaced values (from the PCSX2 dumps of PERF_010) when the runtime has none.
     const uint64_t v[15] = {r.pmode, r.smode1 ? r.smode1 : 0x740816504ull, r.smode2, r.srfsh ? r.srfsh : 0x8ull,
                             r.synch1 ? r.synch1 : 0x7f5c21fc83030ull, r.synch2 ? r.synch2 : 0x3484bcull,
                             r.syncv ? r.syncv : 0xa9000502101401ull, r.dispfb1, r.display1, r.dispfb2, r.display2,
@@ -164,7 +218,58 @@ dmcpgs::PrivRegs privFromRuntime(uint32_t &field)
     return p;
 }
 
+// Game thread: publish the registers as of the end of the last forwarded GIF packet.
+void publishSnapshot()
+{
+    RegSnapshot &q = st().snap;
+    uint32_t f = 0;
+    const dmcpgs::PrivRegs p = privFromRegs(f);
+    const uint64_t s0 = q.seq.load(std::memory_order_relaxed);
+    q.seq.store(s0 + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < 15; ++i)
+        q.v[i].store(p.lo[i], std::memory_order_relaxed);
+    q.v[15].store(p.csr, std::memory_order_relaxed);
+    q.v[16].store(p.imr, std::memory_order_relaxed);
+    q.v[17].store(p.busdir, std::memory_order_relaxed);
+    q.v[18].store(p.siglblid, std::memory_order_relaxed);
+    q.seq.store(s0 + 2, std::memory_order_release);
+}
+
+// Fallback (worker): a coherent copy of the last published snapshot; false if none yet or the writer kept it busy.
+bool readSnapshot(dmcpgs::PrivRegs &p)
+{
+    const RegSnapshot &q = st().snap;
+    for (int tries = 0; tries < 64; ++tries)
+    {
+        const uint64_t s1 = q.seq.load(std::memory_order_acquire);
+        if (s1 == 0)
+            return false;
+        if (s1 & 1u)
+        {
+            std::this_thread::yield();
+            continue;
+        }
+        uint64_t v[RegSnapshot::kN];
+        for (int i = 0; i < RegSnapshot::kN; ++i)
+            v[i] = q.v[i].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (q.seq.load(std::memory_order_relaxed) != s1)
+            continue;
+        std::memcpy(p.lo, v, sizeof(p.lo));
+        p.csr = v[15];
+        p.imr = v[16];
+        p.busdir = v[17];
+        p.siglblid = v[18];
+        return true;
+    }
+    ++st().n.snapReadFail;
+    return false;
+}
+
 // --- state import after a checkpoint load ------------------------------------------------------------------------
+thread_local bool t_inImport = false;
+
 uint64_t encPrim(const GSPrimReg &p)
 {
     return uint64_t(p.type) | (uint64_t(p.iip) << 3) | (uint64_t(p.tme) << 4) | (uint64_t(p.fge) << 5) |
@@ -175,7 +280,9 @@ uint64_t encPrim(const GSPrimReg &p)
 void importFromRuntime()
 {
     State &S = st();
+    t_inImport = true;
     const GSDebugSnapshot s = S.rt->gs().getDebugSnapshot();
+    t_inImport = false;
     dmcpgs::RawGsState g;
     g.prim = encPrim(s.prim);
     g.texclut = uint64_t(s.texclut.cbw) | (uint64_t(s.texclut.cou) << 6) | (uint64_t(s.texclut.cov) << 12);
@@ -208,14 +315,64 @@ void importFromRuntime()
         x[11] = uint64_t(c.zbuf.zbp) | (uint64_t(c.zbuf.psm & 0xF) << 24) | (uint64_t(c.zbuf.zmask) << 32);
     }
     dmcpgs::importState(S.rt->memory().getGSVRAM(), g);
-    S.imported = true;
-    ++S.s.imports;
-    S.importNote = "registers from GS::getDebugSnapshot(); not kept by the frontend (defaults used): PRMODECONT=1, "
-                   "PABE=0, FOGCOL=0, RGBAQ/ST/UV/FOG vertex values, GIF path state (idle)";
-    std::fprintf(stderr, "[PGS] state imported at tick %llu: VRAM 4 MiB from PS2Memory, %s; l2h pending %zu B\n",
-                 (unsigned long long)S.rt->eeScheduler().currentVSyncTick(), S.importNote.c_str(),
-                 s.localToHostPendingBytes);
+    S.imported.store(true, std::memory_order_release);
+    ++S.n.imports;
+    std::fprintf(stderr, "[PGS] state imported at tick %llu: VRAM 4 MiB from PS2Memory, registers from "
+                         "GS::getDebugSnapshot(); not kept by the frontend (defaults used): PRMODECONT=1, PABE=0, "
+                         "FOGCOL=0, RGBAQ/ST/UV/FOG vertex values, GIF path state (idle)\n",
+                 (unsigned long long)S.regs->vsyncTick.load(std::memory_order_acquire));
 }
+
+// --- scanout -------------------------------------------------------------------------------------------------------
+// Scan out one tick and mark it as done when the core consumed it (PERF_013R). The core claims the tick under the GS
+// mutex, so a race between the game thread and the fallback ends in Duplicate for the loser, never in two scanouts.
+// Retry policy: NoSlot and Yielded (fallback only) leave the tick unclaimed (Yielded: the game thread is on it);
+// NoSlot: retried at the worker's next idle period (>= 20 ms,
+// only while the worker is idle, so never a busy loop) or scanned out by the game thread at its next GIF packet.
+// Submitted / NoImage / Duplicate / Stopped / Lost are final for that tick (no retry: a repeat would give the same
+// result, and the core would answer Duplicate anyway).
+dmcpgs::ScanResult scanoutTick(uint64_t tick, bool fallback, const dmcpgs::PrivRegs &priv, uint32_t field)
+{
+    State &S = st();
+    const dmcpgs::ScanResult r = dmcpgs::scanout(priv, field, tick, fallback);
+    if (r == dmcpgs::ScanResult::NoSlot || r == dmcpgs::ScanResult::Yielded)
+    {
+        if (r == dmcpgs::ScanResult::NoSlot)
+            ++S.n.fallbackNoSlotRetries;
+        return r;
+    }
+    uint64_t cur = S.lastScanTick.load();
+    while ((cur == UINT64_MAX || tick > cur) && !S.lastScanTick.compare_exchange_weak(cur, tick)) {}
+    return r;
+}
+
+// Worker thread (dmc_pgs_core), every 20 ms without work: scan out a tick that saw no GIF packet for 2 field periods.
+void fallbackScanout()
+{
+    State &S = st();
+    if (!S.imported.load(std::memory_order_acquire) || S.shutDown.load())
+        return;
+    const uint64_t tick = S.regs->vsyncTick.load(std::memory_order_acquire);
+    const uint64_t last = S.lastScanTick.load();
+    if (last != UINT64_MAX && tick <= last)
+        return;
+    if (dmcpgs::nowUs() - S.lastPacketUs.load() < S.fallbackQuietUs)
+        return; // the game thread is still producing GIF for this field; it will scan out in stream order
+    dmcpgs::PrivRegs priv;
+    if (!readSnapshot(priv))
+    {
+        ++S.n.fallbackNoSnapshot; // retried at the next idle period; the tick is not claimed
+        return;
+    }
+    // FIELD of this tick (EeScheduler VBlankStart: FIELD = 1 on odd ticks), not the CSR captured at the last packet.
+    const uint32_t field = uint32_t(tick & 1u);
+    priv.csr = (priv.csr & ~0x2000ull) | (uint64_t(field) << 13);
+    scanoutTick(tick, true, priv, field);
+}
+
+// Evaluated by the core under the GS mutex before a fallback claims tick: the game thread announced (before it asked
+// for the GS mutex) that it is scanning this tick out at its first GIF packet, with the current registers.
+bool fallbackVeto(uint64_t tick) { return st().gameIntentTick.load() >= tick; }
 
 // --- GIF from the arbiter ----------------------------------------------------------------------------------------
 int recoverPath(const uint8_t *data)
@@ -234,102 +391,368 @@ int recoverPath(const uint8_t *data)
     return -1;
 }
 
+std::atomic<int> g_errPath{0}, g_errOdd{0}, g_errLost{0};
+
 void onArbiterPacket(const uint8_t *data, uint32_t size)
 {
     State &S = st();
-    const auto t0 = clk::now();
-    if (!S.imported)
+    if (!S.imported.load(std::memory_order_relaxed))
+    {
         importFromRuntime();
-    int path = recoverPath(data);
+        publishSnapshot();
+    }
+    const uint64_t tick = S.regs->vsyncTick.load(std::memory_order_acquire);
+#ifdef DMC_PGS_TEST_HOOKS
+    // DMC_PGS_TEST_GIF_GAP=X:N drops every GIF packet from the first packet boundary of tick >= X where all PATHs are
+    // between GIFtags until the first such boundary of tick >= X+N: a real interval without GIF traffic while the game
+    // keeps running, for the fallback. The tag walk keeps following the dropped packets, so paraLLEl-GS receives a
+    // tag-aligned stream again afterwards (the image of those ticks lacks the dropped draws: test only).
+    if (S.test.gapLen)
+    {
+        const bool idle = !S.hw[1].act && !S.hw[2].act && !S.hw[3].act;
+        if (S.test.gapState == 0 && tick >= S.test.gapFrom && idle)
+        {
+            S.test.gapState = 1;
+            std::fprintf(stderr, "[PGS] TEST: GIF gap starts at tick %llu\n", (unsigned long long)tick);
+        }
+        else if (S.test.gapState == 1 && tick >= S.test.gapFrom + S.test.gapLen && idle)
+        {
+            S.test.gapState = 2;
+            std::fprintf(stderr, "[PGS] TEST: GIF gap ends at tick %llu (%llu packets dropped)\n", (unsigned long long)tick,
+                         (unsigned long long)S.n.testGapDropped.load());
+        }
+        if (S.test.gapState == 1)
+        {
+            const int gp = recoverPath(data);
+            if (gp >= 1 && gp <= 3)
+                hwFeed(gp, data, size & ~15u);
+            ++S.n.testGapDropped;
+            return;
+        }
+    }
+    const bool gameScanout = !S.test.fallbackOnly;
+#else
+    const bool gameScanout = true;
+#endif
+    // Stream order: a VSync tick that changed since the last packet is scanned out before this packet is drawn.
+    if (gameScanout && tick != S.lastScanTick.load(std::memory_order_relaxed))
+    {
+        uint32_t field = 0;
+        const dmcpgs::PrivRegs priv = privFromRegs(field);
+        if (field != uint32_t(tick & 1u))
+            ++S.n.fieldMismatch; // diagnostic: CSR.FIELD should follow the tick parity on this thread
+        S.lastPacketUs.store(dmcpgs::nowUs(), std::memory_order_relaxed); // GIF traffic: no fallback now
+        S.gameIntentTick.store(tick);                                     // before the GS mutex (veto, PERF_013R)
+        scanoutTick(tick, false, priv, field);
+    }
+    S.lastPacketUs.store(dmcpgs::nowUs(), std::memory_order_relaxed);
+    const int path = recoverPath(data);
     if (path < 1 || path > 3)
     {
-        ++S.s.pathNotFound;
-        path = 3;
+        ++S.n.pathNotFound;
+        S.streamUnreliable.store(true);
+        errorOnce(g_errPath, 5, "[PGS] ERROR: GIF packet (%u bytes) not found in the arbiter queue: PATH unknown, packet "
+                                "NOT sent (the GPU image is no longer reliable; candidate patch 43 removes this case)\n",
+                  size);
+        return;
     }
     if (size % 16u)
     {
-        ++S.s.oddSize;
+        ++S.n.oddSize;
+        errorOnce(g_errOdd, 5, "[PGS] ERROR: GIF packet of %u bytes on PATH%d is not a multiple of 16; the tail is "
+                               "dropped\n", size, path);
         size &= ~15u;
     }
-    hwFeed(path, data, size);
-    double work = 0, lockWait = 0;
-    dmcpgs::gifTransfer(uint32_t(path), data, size, work, lockWait);
-    std::lock_guard<std::mutex> lk(S.statsMutex);
-    for (Stats *x : {&S.s, &S.w})
+    if (dmcpgs::deviceLost())
     {
-        ++x->packets[path];
-        x->bytes[path] += size;
-        x->gifWorkMs += work;
-        x->gifLockMs += lockWait;
-        x->gifHandlerMs += msSince(t0);
+        ++S.n.droppedLostDevice;
+        errorOnce(g_errLost, 1, "[PGS] ERROR: device lost: GIF packets are no longer forwarded\n");
+        return;
     }
+    hwFeed(path, data, size);
+    dmcpgs::gifTransfer(uint32_t(path), data, size);
+    ++S.n.packets[path];
+    S.n.bytes[path] += size;
+    if (S.fallbackEnabled)
+        publishSnapshot(); // after the packet: pseudo-registers and SIGNAL/FINISH/LABEL of this packet included
 }
 
-void sendSynthesized(const std::vector<uint8_t> &pkt) // stub / HLE paths re-expressed as GIF, PATH index 0
+void sendSynthesized(const std::vector<uint8_t> &pkt) // stub / HLE uploads re-expressed as GIF on PATH index 0
 {
-    double work = 0, lockWait = 0;
-    dmcpgs::gifTransfer(0, pkt.data(), pkt.size(), work, lockWait);
+    dmcpgs::gifTransfer(0, pkt.data(), pkt.size());
 }
 
-// --- signals -----------------------------------------------------------------------------------------------------
+// --- signals (game thread, inside gif_transfer) --------------------------------------------------------------------
 void sigSignal(void *, uint64_t v) // GS_REG_SIGNAL semantics of gs_frontend.cpp
 {
-    GSRegisters &r = st().rt->memory().gs();
+    GSRegisters &r = *st().regs;
     const uint32_t id = uint32_t(v & 0xFFFFFFFF), mask = uint32_t(v >> 32);
     uint32_t lo = uint32_t(r.siglblid & 0xFFFFFFFF);
     lo = (lo & ~mask) | (id & mask);
     r.siglblid = (r.siglblid & 0xFFFFFFFF00000000ull) | lo;
     r.csr.fetch_or(0x1);
-    ++st().s.signals;
+    ++st().n.signals;
 }
 void sigFinish(void *, uint64_t)
 {
-    st().rt->memory().gs().csr.fetch_or(0x2);
-    ++st().s.finishes;
+    st().regs->csr.fetch_or(0x2);
+    ++st().n.finishes;
 }
 void sigLabel(void *, uint64_t v)
 {
-    GSRegisters &r = st().rt->memory().gs();
+    GSRegisters &r = *st().regs;
     const uint32_t id = uint32_t(v & 0xFFFFFFFF), mask = uint32_t(v >> 32);
     uint32_t hi = uint32_t(r.siglblid >> 32);
     hi = (hi & ~mask) | (id & mask);
     r.siglblid = (uint64_t(hi) << 32) | (r.siglblid & 0xFFFFFFFF);
-    ++st().s.labels;
+    ++st().n.labels;
 }
 
-// --- presentation backend ----------------------------------------------------------------------------------------
-void logStats(bool final)
+// --- statistics (watchdog thread) -----------------------------------------------------------------------------------
+struct Snap
+{
+    uint64_t presentCalls = 0, presentsNew = 0, presentsLate = 0, presentsRepeat = 0, presentsEmpty = 0, latUs = 0,
+             packets[4] = {}, bytes[4] = {}, tick = 0, t = 0, pw = 0, pwt = 0, pwnv = 0, pwUs = 0;
+    dmcpgs::Counters c;
+};
+Snap snap()
 {
     State &S = st();
-    std::lock_guard<std::mutex> lk(S.statsMutex);
-    const double sec = std::chrono::duration<double>(clk::now() - S.windowStart).count();
-    if (!final && sec < 2.0)
-        return;
-    const Stats &w = S.w;
-    const double pr = w.presents ? double(w.presents) : 1.0;
+    Snap s;
+    s.presentCalls = S.n.presentCalls; s.presentsNew = S.n.presentsNew; s.presentsLate = S.n.presentsLate;
+    s.presentsRepeat = S.n.presentsRepeat; s.presentsEmpty = S.n.presentsEmpty;
+    s.latUs = S.n.visibleLatencyUs;
+    s.pw = S.n.presentWaits; s.pwt = S.n.presentWaitTimeouts; s.pwnv = S.n.presentTimeoutsNoValid;
+    s.pwUs = S.n.presentWaitUs;
+    for (int i = 0; i < 4; ++i) { s.packets[i] = S.n.packets[i]; s.bytes[i] = S.n.bytes[i]; }
+    s.tick = S.regs->vsyncTick.load(std::memory_order_acquire);
+    s.t = dmcpgs::nowUs();
+    s.c = dmcpgs::counters();
+    return s;
+}
+
+// Cumulative accounting (PERF_013R; identities in dmc_pgs_core.h), checked on every stats line and after shutdown.
+// counters() reads one consistent cut (c.exact): then the ticks and mailbox identities must hold exactly, the frames
+// identity up to the frames still in the ring, and the scanout identity up to the scanout() calls still running (at
+// most one per producer: game thread and fallback). After shutdown every identity must be exact.
+std::string accounting(const Snap &s, bool afterShutdown)
+{
+    const dmcpgs::Counters &c = s.c;
+    const uint64_t req = c.requested + c.requestedFallback, sub = c.scanouts + c.fallbackScanouts;
+    const uint64_t outcomes = sub + c.scanoutNoImage + c.duplicate + c.fallbackNoSlot + c.fallbackYielded +
+                              c.rejectedStopped + c.rejectedLost;
+    const uint64_t published = c.framesReady + c.framesLost + c.framesAbandoned;
+    const char *scanSt = req == outcomes ? "OK"
+                         : (!afterShutdown && req > outcomes && req - outcomes <= 2) ? "inProgress"
+                                                                                       : "MISMATCH";
+    const bool frameOk = afterShutdown ? published == sub : (published <= sub && sub - published <= c.inFlight);
+    const bool mailOk = c.framesReady == c.consumedValid + c.consumedLate + c.framesSuperseded + c.mailPending;
+    const uint64_t accepted = sub + c.scanoutNoImage;
+    const bool tickOk = accepted == 0 || (c.tickLast - c.tickFirst + 1 == accepted + c.ticksMerged);
+    const char *notExact = (afterShutdown || c.exact) ? "MISMATCH" : "notExact"; // GS mutex busy: no consistent cut
+    char b[1024];
+    std::snprintf(b, sizeof(b),
+                  "acct{scan{req=%llu reqFb=%llu sub=%llu subFb=%llu noImage=%llu dup=%llu fbNoSlot=%llu fbYield=%llu "
+                  "stopped=%llu lost=%llu %s} frames{sub=%llu ready=%llu lost=%llu abandoned=%llu inRing=%llu %s} "
+                  "mail{ready=%llu valid=%llu late=%llu superseded=%llu pending=%llu %s} "
+                  "ticks{first=%llu last=%llu accepted=%llu merged=%llu %s} cut=%s}",
+                  (unsigned long long)c.requested, (unsigned long long)c.requestedFallback,
+                  (unsigned long long)c.scanouts, (unsigned long long)c.fallbackScanouts,
+                  (unsigned long long)c.scanoutNoImage, (unsigned long long)c.duplicate,
+                  (unsigned long long)c.fallbackNoSlot, (unsigned long long)c.fallbackYielded,
+                  (unsigned long long)c.rejectedStopped, (unsigned long long)c.rejectedLost, scanSt,
+                  (unsigned long long)sub, (unsigned long long)c.framesReady, (unsigned long long)c.framesLost,
+                  (unsigned long long)c.framesAbandoned, (unsigned long long)c.inFlight, frameOk ? "OK" : notExact,
+                  (unsigned long long)c.framesReady, (unsigned long long)c.consumedValid,
+                  (unsigned long long)c.consumedLate, (unsigned long long)c.framesSuperseded,
+                  (unsigned long long)c.mailPending, mailOk ? "OK" : notExact, (unsigned long long)c.tickFirst,
+                  (unsigned long long)c.tickLast, (unsigned long long)accepted, (unsigned long long)c.ticksMerged,
+                  tickOk ? "OK" : notExact, c.exact ? "exact" : "approx");
+    return b;
+}
+
+void logStats(const Snap &a, const Snap &b, bool final)
+{
+    State &S = st();
+    const double sec = (b.t - a.t) / 1e6;
+    const uint64_t sub = (b.c.scanouts - a.c.scanouts) + (b.c.fallbackScanouts - a.c.fallbackScanouts);
+    const uint64_t noImg = b.c.scanoutNoImage - a.c.scanoutNoImage;
+    const uint64_t sc = sub + noImg; // scanouts recorded (with or without image), as in PERF_013
+    const double per = sc ? double(sc) : 1.0;
+    const uint64_t fr = b.c.framesReady - a.c.framesReady, pn = b.presentsNew - a.presentsNew,
+                   pl = b.presentsLate - a.presentsLate;
     std::string gpu;
     const double gpuMs = dmcpgs::gpuTimestampsMs(&gpu);
+    auto ms = [&](uint64_t x, uint64_t y) { return (y - x) / 1e6 / per; };
     std::fprintf(stderr,
-                 "[PGS] %s window=%.2fs presents=%llu (%.2f/s) skippedTicks=%llu presentFail=%llu packets=[%llu,%llu,%llu,%llu] "
-                 "MB=[%.2f,%.2f,%.2f,%.2f] gifWorkMsPerPresent=%.3f gifLockMsPerPresent=%.3f gifHandlerMsPerPresent=%.3f "
-                 "present{lock=%.3f flush=%.3f vsync=%.3f readback=%.3f total=%.3f}ms pathNotFound=%llu oddSize=%llu "
-                 "signal=%llu finish=%llu label=%llu pseudo=%llu fe{submit=%llu transfer=%llu uploadB=%llu l2h=%llu "
-                 "clear=%llu readVram=%llu writeVram=%llu} imports=%llu gpuTimestampsTotalMs=%.1f %s\n",
-                 final ? "FINAL" : "stats", sec, (unsigned long long)w.presents, w.presents / sec,
-                 (unsigned long long)w.skippedTicks, (unsigned long long)w.presentFail,
-                 (unsigned long long)w.packets[0], (unsigned long long)w.packets[1], (unsigned long long)w.packets[2],
-                 (unsigned long long)w.packets[3], w.bytes[0] / 1e6, w.bytes[1] / 1e6, w.bytes[2] / 1e6,
-                 w.bytes[3] / 1e6, w.gifWorkMs / pr, w.gifLockMs / pr, w.gifHandlerMs / pr, w.presentLockMs / pr,
-                 w.presentFlushMs / pr, w.presentVsyncMs / pr, w.presentReadbackMs / pr, w.presentTotalMs / pr,
-                 (unsigned long long)S.s.pathNotFound, (unsigned long long)S.s.oddSize, (unsigned long long)S.s.signals,
-                 (unsigned long long)S.s.finishes, (unsigned long long)S.s.labels, (unsigned long long)S.s.pseudoWrites,
-                 (unsigned long long)S.s.feSubmits, (unsigned long long)S.s.feTransfers,
-                 (unsigned long long)S.s.feUploadBytes, (unsigned long long)S.s.feL2H, (unsigned long long)S.s.feClears,
-                 (unsigned long long)S.s.feReadVram, (unsigned long long)S.s.feWriteVram,
-                 (unsigned long long)S.s.imports, gpuMs, gpu.c_str());
-    S.w = Stats{};
-    S.windowStart = clk::now();
+                 "[PGS] %s window=%.2fs ticks=%llu scanouts=%llu (%.2f/s) fallback=%llu noImage=%llu framesReady=%llu "
+                 "superseded=%llu presentCalls=%llu presentsNew=%llu late=%llu repeat=%llu empty=%llu ticksMerged=%llu "
+                 "packets=[%llu,%llu,%llu,%llu] MB=[%.2f,%.2f,%.2f,%.2f] perScanoutMs{gif=%.3f gifLock=%.3f "
+                 "scanLock=%.3f record=%.3f flush=%.3f vsync=%.3f copyRec=%.3f submitQ=%.3f nextFrame=%.3f "
+                 "backpressure=%.3f fenceWait=%.3f copyOut=%.3f} "
+                 "latencyMs{ready=%.2f visible=%.2f} presentWait{n=%llu timeouts=%llu noValid=%llu msPerWait=%.2f} "
+                 "ring{inFlight=%llu highWater=%llu bpWaits=%llu fenceTimeouts=%llu} "
+                 "pathNotFound=%llu oddSize=%llu signal=%llu finish=%llu label=%llu pseudo=%llu fe{submit=%llu "
+                 "transfer=%llu uploadB=%llu l2h=%llu l2hConsume=%llu clear=%llu readVram=%llu writeVram=%llu} "
+                 "ckptGate=%llu vramSnap=%llu imports=%llu unreliable=%d deviceLost=%d fieldMismatch=%llu "
+                 "fallbackPath{enabled=%d noSnapshot=%llu snapReadFail=%llu noSlotRetries=%llu testGapDropped=%llu} "
+                 "%s gpuTimestampsTotalMs=%.1f %s\n",
+                 final ? "FINAL" : "stats", sec, (unsigned long long)(b.tick - a.tick), (unsigned long long)sc,
+                 sc / (sec > 0 ? sec : 1), (unsigned long long)(b.c.fallbackScanouts - a.c.fallbackScanouts),
+                 (unsigned long long)noImg, (unsigned long long)fr,
+                 (unsigned long long)(b.c.framesSuperseded - a.c.framesSuperseded),
+                 (unsigned long long)(b.presentCalls - a.presentCalls), (unsigned long long)pn, (unsigned long long)pl,
+                 (unsigned long long)(b.presentsRepeat - a.presentsRepeat),
+                 (unsigned long long)(b.presentsEmpty - a.presentsEmpty),
+                 (unsigned long long)(b.c.ticksMerged - a.c.ticksMerged),
+                 (unsigned long long)(b.packets[0] - a.packets[0]), (unsigned long long)(b.packets[1] - a.packets[1]),
+                 (unsigned long long)(b.packets[2] - a.packets[2]), (unsigned long long)(b.packets[3] - a.packets[3]),
+                 (b.bytes[0] - a.bytes[0]) / 1e6, (b.bytes[1] - a.bytes[1]) / 1e6, (b.bytes[2] - a.bytes[2]) / 1e6,
+                 (b.bytes[3] - a.bytes[3]) / 1e6, ms(a.c.gifNs, b.c.gifNs), ms(a.c.gifLockNs, b.c.gifLockNs),
+                 ms(a.c.scanoutLockNs, b.c.scanoutLockNs), ms(a.c.scanoutRecordNs, b.c.scanoutRecordNs),
+                 ms(a.c.flushNs, b.c.flushNs), ms(a.c.vsyncNs, b.c.vsyncNs), ms(a.c.copyRecNs, b.c.copyRecNs),
+                 ms(a.c.submitNs, b.c.submitNs), ms(a.c.nextFrameNs, b.c.nextFrameNs),
+                 ms(a.c.backpressureNs, b.c.backpressureNs), ms(a.c.fenceWaitNs, b.c.fenceWaitNs),
+                 ms(a.c.copyOutNs, b.c.copyOutNs), fr ? (b.c.latencyNs - a.c.latencyNs) / 1e6 / fr : 0.0,
+                 (pn + pl) ? (b.latUs - a.latUs) / 1e3 / double(pn + pl) : 0.0, (unsigned long long)(b.pw - a.pw),
+                 (unsigned long long)(b.pwt - a.pwt), (unsigned long long)(b.pwnv - a.pwnv),
+                 (b.pw - a.pw) ? (b.pwUs - a.pwUs) / 1e3 / double(b.pw - a.pw) : 0.0,
+                 (unsigned long long)b.c.inFlight, (unsigned long long)b.c.ringHighWater,
+                 (unsigned long long)b.c.backpressureWaits, (unsigned long long)b.c.fenceTimeouts,
+                 (unsigned long long)S.n.pathNotFound.load(), (unsigned long long)S.n.oddSize.load(),
+                 (unsigned long long)S.n.signals.load(), (unsigned long long)S.n.finishes.load(),
+                 (unsigned long long)S.n.labels.load(), (unsigned long long)S.n.pseudoWrites.load(),
+                 (unsigned long long)S.n.feSubmits.load(), (unsigned long long)S.n.feTransfers.load(),
+                 (unsigned long long)S.n.feUploadBytes.load(), (unsigned long long)S.n.feL2H.load(),
+                 (unsigned long long)S.n.feL2HConsume.load(), (unsigned long long)S.n.feClears.load(),
+                 (unsigned long long)S.n.feReadVram.load(), (unsigned long long)S.n.feWriteVram.load(),
+                 (unsigned long long)S.n.checkpointGate.load(), (unsigned long long)S.n.vramSnapshots.load(),
+                 (unsigned long long)S.n.imports.load(), S.streamUnreliable.load() ? 1 : 0,
+                 dmcpgs::deviceLost() ? 1 : 0, (unsigned long long)S.n.fieldMismatch.load(),
+                 S.fallbackEnabled ? 1 : 0, (unsigned long long)S.n.fallbackNoSnapshot.load(),
+                 (unsigned long long)S.n.snapReadFail.load(), (unsigned long long)S.n.fallbackNoSlotRetries.load(),
+                 (unsigned long long)S.n.testGapDropped.load(), accounting(b, false).c_str(), gpuMs, gpu.c_str());
 }
+
+// Watchdog: owned thread, 1 s period, stopped and joined in shutdownAll(). Reads only atomics, GSRegisters::vsyncTick
+// (PS2Memory outlives the backend) and Win32 window state.
+void watchdogMain()
+{
+    State &S = st();
+    Snap base = snap(), win = base, prev = base;
+    int quietPresent = 0, quietScan = 0, displayReports = 0;
+    bool pausedReported = false;
+    std::unique_lock<std::mutex> lk(S.wdMutex);
+    for (int q = 1, sec = 0;; ++q)
+    {
+        if (S.wdCv.wait_for(lk, std::chrono::milliseconds(250), [&] { return S.wdStop; }))
+            break;
+        // The window loop asked the runtime to stop (window closed): main() ends with std::_Exit right after run(),
+        // without destructors, so the GPU GS is shut down from here (best effort, before the process exits).
+        if (S.rt->isStopRequested())
+        {
+            std::fprintf(stderr, "[PGS] runtime stop requested: shutting down the GPU GS\n");
+            break;
+        }
+#ifdef DMC_PGS_TEST_HOOKS
+        // Test injection (PERF_013 B4; test builds only since PERF_013R): DMC_PGS_TEST_SHUTDOWN_AT_TICK=N runs the same
+        // ordered shutdown as a window close once the VSync tick reaches N, while the game keeps running and feeding
+        // GIF packets, so the shutdown path is exercised deterministically (a real close races with main()'s _Exit).
+        if (S.test.shutdownAtTick && S.regs->vsyncTick.load(std::memory_order_acquire) >= S.test.shutdownAtTick)
+        {
+            std::fprintf(stderr, "[PGS] TEST: forced shutdown at tick %llu (game still running)\n",
+                         (unsigned long long)S.regs->vsyncTick.load(std::memory_order_acquire));
+            break;
+        }
+#endif
+        if (q % 4)
+            continue;
+        ++sec;
+        const Snap cur = snap();
+        const bool ticksAdvance = cur.tick > prev.tick;
+        // ticks the core consumed (with or without image): a display that is off is not a stall
+        const uint64_t sc = cur.c.scanouts + cur.c.fallbackScanouts + cur.c.scanoutNoImage,
+                       psc = prev.c.scanouts + prev.c.fallbackScanouts + prev.c.scanoutNoImage;
+        // GPU pipeline: scanouts must follow the ticks, whatever the window does.
+        quietScan = (ticksAdvance && sc == psc && S.imported.load()) ? quietScan + 1 : 0;
+        if (quietScan == 3)
+        {
+            const dmcpgs::Stages g = dmcpgs::stages();
+            std::fprintf(stderr, "[PGS:watchdog] SCANOUT STALL: no scanout for 3 s while ticks advance (tick %llu, "
+                                 "producer stage %d for %.0f ms, worker stage %d for %.0f ms, inFlight %llu, "
+                                 "deviceLost %d)\n", (unsigned long long)cur.tick, g.producer, g.producerMs, g.worker,
+                         g.workerMs, (unsigned long long)cur.c.inFlight, g.deviceLost ? 1 : 0);
+        }
+        // Display: the window loop calls Present; a minimised window stops it (raylib), anything else is a stall.
+        quietPresent = (ticksAdvance && cur.presentCalls == prev.presentCalls) ? quietPresent + 1 : 0;
+        if (quietPresent >= 3 && (quietPresent % 3) == 0)
+        {
+            const std::string ws = dmcdiag::windowState();
+            const bool minimised = ws.find("iconic=1") != std::string::npos;
+            if (minimised)
+            {
+                if (!pausedReported)
+                    std::fprintf(stderr, "[PGS:watchdog] display paused: window minimised (raylib waits for window "
+                                         "events); GPU scanouts continue (tick %llu, scanouts %llu) window=%s\n",
+                                 (unsigned long long)cur.tick, (unsigned long long)sc, ws.c_str());
+                pausedReported = true;
+            }
+            else if (displayReports < 20)
+            {
+                ++displayReports;
+                std::fprintf(stderr, "[PGS:watchdog] DISPLAY STALL: no Present call for %d s while ticks advance and "
+                                     "the window is not minimised (tick %llu) window=%s\n[PGS:diag] renderStack %s\n",
+                             quietPresent, (unsigned long long)cur.tick, ws.c_str(),
+                             dmcdiag::renderThreadStack().c_str());
+            }
+        }
+        else if (quietPresent == 0 && pausedReported)
+        {
+            std::fprintf(stderr, "[PGS:watchdog] display resumed (tick %llu)\n", (unsigned long long)cur.tick);
+            pausedReported = false;
+        }
+        const dmcpgs::Stages g = dmcpgs::stages();
+        if (g.worker == 3 && g.workerMs > 2000.0)
+            std::fprintf(stderr, "[PGS:watchdog] worker waiting for a fence for %.0f ms\n", g.workerMs);
+        if (sec % 2 == 0)
+        {
+            logStats(win, cur, false);
+            win = cur;
+        }
+        prev = cur;
+    }
+    logStats(base, snap(), true);
+    lk.unlock();
+    dmcpgs::shutdown(); // idempotent; also called by shutdownAll()
+    std::fprintf(stderr, "[PGS] shut down (worker joined, device %s)\n",
+                 dmcpgs::deviceLost() ? "lost: not waited for" : "idle and destroyed");
+    // After the worker joined, every submitted frame is published, lost or abandoned: the identities must be exact.
+    const Snap end = snap();
+    std::fprintf(stderr, "[PGS] ACCOUNTING after shutdown %s present{calls=%llu new=%llu late=%llu repeat=%llu "
+                         "empty=%llu waits=%llu timeouts=%llu timeoutsNoValid=%llu}\n",
+                 accounting(end, true).c_str(), (unsigned long long)end.presentCalls,
+                 (unsigned long long)end.presentsNew, (unsigned long long)end.presentsLate,
+                 (unsigned long long)end.presentsRepeat, (unsigned long long)end.presentsEmpty,
+                 (unsigned long long)end.pw, (unsigned long long)end.pwt, (unsigned long long)end.pwnv);
+}
+
+void shutdownAll()
+{
+    State &S = st();
+    std::lock_guard<std::mutex> g(S.shutdownMutex);
+    if (S.shutDown.exchange(true))
+        return;
+    {
+        std::lock_guard<std::mutex> lk(S.wdMutex);
+        S.wdStop = true;
+    }
+    S.wdCv.notify_all();
+    if (S.watchdog.joinable())
+        S.watchdog.join(); // prints the FINAL line and shuts the core down
+    dmcpgs::shutdown();    // idempotent (no watchdog: install failed half-way)
+}
+
+std::atomic<int> g_errVram{0}, g_errL2H{0}, g_errClear{0}, g_errDraw{0}, g_errCkpt{0};
 
 class PgsPresentBackend final : public GSRasterBackend
 {
@@ -338,16 +761,21 @@ public:
     void Reset() override { std::fprintf(stderr, "[PGS] backend Reset() (no-op)\n"); }
     void Submit(const GSPrimitiveBatch &) override // a draw reconstructed by the software frontend (stub path)
     {
-        if (st().s.feSubmits++ == 0)
-            std::fprintf(stderr, "[PGS] WARNING: the software frontend produced a draw (stub/native path); not rendered by the GPU GS\n");
+        ++st().n.feSubmits;
+        errorOnce(g_errDraw, 3, "[PGS] ERROR: the software frontend produced a draw (stub/native path); it is NOT "
+                                "rendered by the GPU GS\n");
     }
     void BeginTransfer(const GSTransferCommand &c) override
     {
-        ++st().s.feTransfers;
+        ++st().n.feTransfers;
         st().pendingTransfer = c;
         st().havePendingTransfer = true;
         if (c.direction == 1)
-            ++st().s.feL2H;
+        {
+            ++st().n.feL2H;
+            errorOnce(g_errL2H, 3, "[PGS] ERROR: local->host transfer requested through the software frontend; not "
+                                   "supported by the GPU GS (the guest receives no data)\n");
+        }
     }
     void UploadImage(const uint8_t *data, uint32_t size) override // native upload chains: re-expressed as GIF
     {
@@ -370,90 +798,143 @@ public:
         q[10] = uint64_t(qw) | (1ull << 15) | (2ull << 58); q[11] = 0;
         std::memcpy(pkt.data() + 96, data, size);
         sendSynthesized(pkt);
-        S.s.feUploadBytes += size;
+        S.n.feUploadBytes += size;
     }
     void Flush() override {}
     void TextureFlush() override {}
     void Sync(GSSyncReason) override {}
-    PresentationFrame Present(const GSPresentationRequest &request) override
+    PresentationFrame Present(const GSPresentationRequest &request) override // render thread; never touches the GPU
     {
         State &S = st();
-        PresentationFrame f;
-        const auto t0 = clk::now();
-        ++S.presentCalls;
-        if (S.lastPresentTick != UINT64_MAX && request.vsyncTick > S.lastPresentTick + 1)
+        ++S.n.presentCalls;
+        dmcdiag::setRenderThread();
+        dmcpgs::Frame f;
+        // Wait (bounded by DMC_PGS_PRESENT_WAIT_MS, default 40 ms, render thread only, woken by a new frame or by the
+        // shutdown) for the scanout of the tick the window asks for: it is produced by the game thread at the first GIF
+        // packet of that tick plus the GPU time. PERF_013R: the wait happens whenever the mailbox has no frame of that
+        // tick (B4's comment "never waits while nothing is pending" was not what the code did); it stays bounded.
+        // Outcome per call (counted): new valid frame / new but late frame (older tick than asked, still the newest one,
+        // shown) / repeat (nothing newer) / empty (nothing ever); a timeout without a valid frame is counted as well.
+        static const uint32_t waitMs = std::getenv("DMC_PGS_PRESENT_WAIT_MS") ? uint32_t(std::strtoul(std::getenv("DMC_PGS_PRESENT_WAIT_MS"), nullptr, 0)) : 40u;
+        const uint64_t tw = dmcpgs::nowUs();
+        const dmcpgs::FrameQuery q = dmcpgs::latestFrame(m_lastSeq, f, request.vsyncTick, waitMs);
+        if (q.waited)
         {
-            std::lock_guard<std::mutex> lk(S.statsMutex);
-            S.s.skippedTicks += request.vsyncTick - S.lastPresentTick - 1;
-            S.w.skippedTicks += request.vsyncTick - S.lastPresentTick - 1;
+            ++S.n.presentWaits;
+            S.n.presentWaitUs += dmcpgs::nowUs() - tw;
+            if (q.timedOut)
+                ++S.n.presentWaitTimeouts;
         }
-        S.lastPresentTick = request.vsyncTick;
-        if (!S.imported) // nothing reached the GPU yet (before the first GIF packet)
-            return f;
-        uint32_t field = 0;
-        const dmcpgs::PrivRegs priv = privFromRuntime(field);
-        dmcpgs::PresentTimes t;
-        std::vector<uint8_t> packed;
-        uint32_t pw = 0, ph = 0;
-        bool ok = dmcpgs::present(priv, field, packed, pw, ph, t);
-        if (ok)
+        if (q.timedOut && q.status != dmcpgs::FrameStatus::NewValid)
+            ++S.n.presentTimeoutsNoValid;
+        if (q.status != dmcpgs::FrameStatus::Repeat)
         {
-            // GS::copyLatchedHostPresentationFrame reads rows with a fixed 640-pixel stride (kHostFrameWidth), whatever
-            // the declared width: re-stride into a 640x512 buffer (the software backend's layout).
-            constexpr uint32_t kStride = 640u, kMaxH = 512u;
-            f.width = pw < kStride ? pw : kStride;
-            f.height = ph < kMaxH ? ph : kMaxH;
-            f.pixels.assign(size_t(kStride) * kMaxH * 4u, 0u);
-            for (uint32_t y = 0; y < f.height; ++y)
-                std::memcpy(f.pixels.data() + size_t(y) * kStride * 4u, packed.data() + size_t(y) * pw * 4u,
-                            size_t(f.width) * 4u);
+            m_lastSeq = f.seq;
+            S.n.visibleLatencyUs += dmcpgs::nowUs() - f.tSubmitUs;
+            ++(q.status == dmcpgs::FrameStatus::NewValid ? S.n.presentsNew : S.n.presentsLate);
+            m_frame.width = f.width;
+            m_frame.height = f.height;
+            m_frame.pixels = std::move(f.pixels);
+            m_have = true;
+            dump(f.tick);
         }
+        else if (m_have)
+            ++S.n.presentsRepeat;
+        else
+            ++S.n.presentsEmpty;
+        PresentationFrame out;
+        if (m_have)
         {
-            std::lock_guard<std::mutex> lk(S.statsMutex);
-            for (Stats *x : {&S.s, &S.w})
-            {
-                ++x->presents;
-                if (!ok) ++x->presentFail;
-                x->presentLockMs += t.lockWaitMs;
-                x->presentFlushMs += t.flushMs;
-                x->presentVsyncMs += t.vsyncMs;
-                x->presentReadbackMs += t.readbackMs;
-                x->presentTotalMs += msSince(t0);
-            }
+            out.width = m_frame.width;
+            out.height = m_frame.height;
+            out.pixels = m_frame.pixels; // the GS keeps its own copy; ours stays for repeats
         }
-        if (!ok)
-            f = PresentationFrame{};
-        // DMC_PGS_DUMP_DIR=<dir>: write the presented frame (the exact pixels handed to the window) every
-        // DMC_PGS_DUMP_EVERY presents (default 25), at most DMC_PGS_DUMP_MAX files (default 20). Raw RGBA with the
-        // PERF_010 16-byte header ('RGBA', w, h, VkFormat 37).
-        static const char *dumpDir = std::getenv("DMC_PGS_DUMP_DIR");
-        static const uint64_t dumpEvery = std::getenv("DMC_PGS_DUMP_EVERY") ? std::strtoull(std::getenv("DMC_PGS_DUMP_EVERY"), nullptr, 0) : 25u;
-        static const uint64_t dumpMax = std::getenv("DMC_PGS_DUMP_MAX") ? std::strtoull(std::getenv("DMC_PGS_DUMP_MAX"), nullptr, 0) : 20u;
-        static uint64_t dumped = 0, seen = 0;
-        if (ok && dumpDir && dumped < dumpMax && dumpEvery && (seen++ % dumpEvery) == 0)
-        {
-            char name[512];
-            std::snprintf(name, sizeof(name), "%s/present_t%llu.rgba", dumpDir, (unsigned long long)request.vsyncTick);
-            if (FILE *fp = std::fopen(name, "wb"))
-            {
-                const uint32_t hdr[4] = {0x41424752u, f.width, f.height, 37u};
-                std::fwrite(hdr, sizeof(hdr), 1, fp);
-                for (uint32_t y = 0; y < f.height; ++y) // rows of the declared width (buffer stride is 640)
-                    std::fwrite(f.pixels.data() + size_t(y) * 640u * 4u, 1, size_t(f.width) * 4u, fp);
-                std::fclose(fp);
-                ++dumped;
-            }
-        }
-        logStats(false);
-        return f;
+        return out;
     }
-    bool ClearFramebuffer(const GSContext &, uint32_t) override { ++st().s.feClears; return false; }
-    uint32_t ConsumeLocalToHostBytes(uint8_t *, uint32_t) override { return 0u; }
-    uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { ++st().s.feReadVram; return 0u; }
-    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override { ++st().s.feWriteVram; }
-    void SnapshotVram(std::vector<uint8_t> &out) const override { dmcpgs::readVram(out); }
-    GSTransferSnapshot GetTransferSnapshot() const override { return GSTransferSnapshot{}; }
-    ~PgsPresentBackend() override { logStats(true); }
+    bool ClearFramebuffer(const GSContext &, uint32_t) override
+    {
+        ++st().n.feClears;
+        errorOnce(g_errClear, 3, "[PGS] ERROR: HLE framebuffer clear through the software frontend; not applied by "
+                                 "the GPU GS\n");
+        return false;
+    }
+    uint32_t ConsumeLocalToHostBytes(uint8_t *, uint32_t) override
+    {
+        ++st().n.feL2HConsume;
+        errorOnce(g_errL2H, 3, "[PGS] ERROR: local->host data requested; not supported by the GPU GS (0 bytes)\n");
+        return 0u;
+    }
+    uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override
+    {
+        ++st().n.feReadVram;
+        errorOnce(g_errVram, 3, "[PGS] ERROR: CPU VRAM read through the software frontend; not supported by the GPU "
+                                "GS (returns 0, NOT the VRAM content)\n");
+        return 0u;
+    }
+    void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override
+    {
+        ++st().n.feWriteVram;
+        errorOnce(g_errVram, 3, "[PGS] ERROR: CPU VRAM write through the software frontend; not applied by the GPU "
+                                "GS\n");
+    }
+    void SnapshotVram(std::vector<uint8_t> &out) const override
+    {
+        ++st().n.vramSnapshots;
+        dmcpgs::readVram(out); // the GPU VRAM (waits for the GPU)
+    }
+    GSTransferSnapshot GetTransferSnapshot() const override
+    {
+        GSTransferSnapshot t{};
+        if (t_inImport)
+            return t; // our own import (getDebugSnapshot)
+        // Checkpoint gate: report a pending local->host transfer so GS::checkpointIdle() refuses a SAVE while the
+        // GPU GS is active (the guest VRAM lives in GPU memory and the frontend registers are stale).
+        ++st().n.checkpointGate;
+        errorOnce(g_errCkpt, 3, "[PGS] checkpoint: GS reported NOT idle on purpose: checkpoint SAVE is disabled while "
+                                "the GPU GS is active (VRAM in GPU memory); a refusal 'GS local->host buffer not fully "
+                                "consumed' comes from this\n");
+        t.localToHostPendingBytes = 1u;
+        return t;
+    }
+    ~PgsPresentBackend() override { shutdownAll(); }
+
+private:
+    void dump(uint64_t frameTick)
+    {
+        // DMC_PGS_DUMP_DIR=<dir>: write the presented frame (the exact pixels handed to the window) every
+        // DMC_PGS_DUMP_EVERY new frames (default 25), at most DMC_PGS_DUMP_MAX files (default 20). Raw RGBA with the
+        // PERF_010 16-byte header ('RGBA', w, h, VkFormat 37). File name: the scanned-out tick.
+        static const char *dumpDir = std::getenv("DMC_PGS_DUMP_DIR");
+        static const uint64_t every = std::getenv("DMC_PGS_DUMP_EVERY") ? std::strtoull(std::getenv("DMC_PGS_DUMP_EVERY"), nullptr, 0) : 25u;
+        static const uint64_t maxN = std::getenv("DMC_PGS_DUMP_MAX") ? std::strtoull(std::getenv("DMC_PGS_DUMP_MAX"), nullptr, 0) : 20u;
+        if (!dumpDir || m_dumped >= maxN || !every || (m_seen++ % every) != 0)
+            return;
+        char name[512];
+        std::snprintf(name, sizeof(name), "%s/present_t%llu.rgba", dumpDir, (unsigned long long)frameTick);
+        if (FILE *fp = std::fopen(name, "wb"))
+        {
+            const uint32_t hdr[4] = {0x41424752u, m_frame.width, m_frame.height, 37u};
+            std::fwrite(hdr, sizeof(hdr), 1, fp);
+            for (uint32_t y = 0; y < m_frame.height; ++y) // rows of the declared width (buffer stride is 640)
+                std::fwrite(m_frame.pixels.data() + size_t(y) * 640u * 4u, 1, size_t(m_frame.width) * 4u, fp);
+            std::fclose(fp);
+            ++m_dumped;
+        }
+    }
+    uint64_t m_lastSeq = 0, m_dumped = 0, m_seen = 0;
+    bool m_have = false;
+    struct
+    {
+        uint32_t width = 0, height = 0;
+        std::vector<uint8_t> pixels;
+    } m_frame;
+};
+
+// Destroyed before dmcpgs' Core and before State (function-local statics are destroyed in reverse order of
+// construction): covers an exit without destruction of the runtime.
+struct ShutdownGuard
+{
+    ~ShutdownGuard() { shutdownAll(); }
 };
 } // namespace
 
@@ -467,47 +948,91 @@ bool dmcStartPgsBackend(PS2Runtime &runtime)
         std::fprintf(stderr, "[PGS] DMC_GS_ASYNC is set: not compatible with the GPU GS prototype; GPU GS not installed\n");
         return false;
     }
-    int dev = -1;
+    dmcpgs::Options o;
     if (const char *d = std::getenv("DMC_PGS_DEVICE"))
-        dev = std::atoi(d);
-    const bool ts = std::getenv("DMC_PGS_TIMESTAMPS") && std::string(std::getenv("DMC_PGS_TIMESTAMPS")) == "1";
+        o.deviceIndex = std::atoi(d);
+    o.gpuTimestamps = std::getenv("DMC_PGS_TIMESTAMPS") && std::string(std::getenv("DMC_PGS_TIMESTAMPS")) == "1";
+    if (const char *r = std::getenv("DMC_PGS_RING"))
+        o.ringSlots = uint32_t(std::strtoul(r, nullptr, 0));
+    State &S = st();
+    std::string test;
+#ifdef DMC_PGS_TEST_HOOKS
+    // Test injections (PERF_013/013R), compiled only with -DDMC_PGS_TEST_HOOKS=ON.
+    auto envU64 = [](const char *n) { const char *v = std::getenv(n); return v ? std::strtoull(v, nullptr, 0) : 0ull; };
+    o.testFenceDelayMs = uint32_t(envU64("DMC_PGS_TEST_FENCE_DELAY_MS"));
+    S.test.shutdownAtTick = envU64("DMC_PGS_TEST_SHUTDOWN_AT_TICK");
+    S.test.fallbackOnly = envU64("DMC_PGS_TEST_FALLBACK_ONLY") != 0;
+    if (const char *g = std::getenv("DMC_PGS_TEST_GIF_GAP")) // X:N
+    {
+        char *e = nullptr;
+        S.test.gapFrom = std::strtoull(g, &e, 0);
+        S.test.gapLen = (e && *e == ':') ? std::strtoull(e + 1, nullptr, 0) : 0ull;
+    }
+    // DMC_PGS_TEST_FALLBACK_RACE=1: no quiet period for the fallback while the game thread keeps scanning out too, so
+    // both producers race for every tick (veto / Duplicate / NoSlot paths).
+    const bool fallbackRace = envU64("DMC_PGS_TEST_FALLBACK_RACE") != 0;
+    if (S.test.fallbackOnly || fallbackRace)
+        S.fallbackQuietUs = 0; // no quiet period
+    char tb[256];
+    std::snprintf(tb, sizeof(tb),
+                  " TEST HOOKS BUILD{fenceDelayMs=%u shutdownAtTick=%llu fallbackOnly=%d fallbackRace=%d gifGap=%llu:%llu}",
+                  o.testFenceDelayMs, (unsigned long long)S.test.shutdownAtTick, S.test.fallbackOnly ? 1 : 0,
+                  fallbackRace ? 1 : 0, (unsigned long long)S.test.gapFrom, (unsigned long long)S.test.gapLen);
+    test = tb;
+#else
+    // A normal build has no test injection: say so instead of silently ignoring a test variable.
+    for (const char *n : {"DMC_PGS_TEST_FENCE_DELAY_MS", "DMC_PGS_TEST_SHUTDOWN_AT_TICK", "DMC_PGS_TEST_FALLBACK_ONLY",
+                          "DMC_PGS_TEST_FALLBACK_RACE", "DMC_PGS_TEST_GIF_GAP"})
+        if (std::getenv(n))
+            std::fprintf(stderr, "[PGS] WARNING: %s is set but this build has no test hooks (DMC_PGS_TEST_HOOKS=OFF): "
+                                 "ignored\n", n);
+#endif
+    {
+        const char *fb = std::getenv("DMC_PGS_FALLBACK");
+        S.fallbackEnabled = !(fb && std::string(fb) == "0");
+    }
     dmcpgs::SignalCallbacks cb;
     cb.onSignal = &sigSignal;
     cb.onFinish = &sigFinish;
     cb.onLabel = &sigLabel;
     std::string gpu, err;
-    State &S = st();
     S.rt = &runtime;
-    if (!dmcpgs::init(dev, ts, cb, gpu, err))
+    S.regs = &runtime.memory().gs();
+    if (!dmcpgs::init(o, cb, gpu, err))
     {
         std::fprintf(stderr, "[PGS] initialisation failed (%s): GPU GS not installed, software GS unchanged\n", err.c_str());
         return false;
     }
+    static ShutdownGuard guard; // constructed after dmcpgs' Core: destroyed before it
+    (void)guard;
+    if (S.fallbackEnabled)
+        dmcpgs::setFallback(&fallbackScanout, 20u, &fallbackVeto);
+    else
+        std::fprintf(stderr, "[PGS] DMC_PGS_FALLBACK=0: no scanout for ticks without GIF traffic (the window repeats "
+                             "the last frame; those ticks are counted as merged)\n");
     S.arbiter.setProcessPacketFn([](const uint8_t *data, uint32_t size) { onArbiterPacket(data, size); });
     runtime.memory().setGifArbiter(&S.arbiter);
     runtime.gs().setRasterBackend(std::make_unique<PgsPresentBackend>());
-    // PERF_012 diagnostic watchdog (no behaviour change): reports a present stuck in a stage for > 2 s, or no
-    // present call for > 3 s while VSync ticks advance.
-    std::thread([&runtime] {
-        uint64_t lastCalls = 0, lastTick = 0; int quiet = 0; int lastReported = -1;
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-            double since = 0, gsince = 0;
-            const int s = dmcpgs::presentStage(since);
-            const int gin = dmcpgs::gifInFlight(gsince);
-            const uint64_t tick = runtime.eeScheduler().currentVSyncTick();
-            const uint64_t calls = st().presentCalls.load();
-            if (s != 0 && since > 2000.0 && s != lastReported) {
-                std::fprintf(stderr, "[PGS:watchdog] present stuck in stage %d for %.0f ms (tick %llu, gifTransfer holding lock=%d for %.0f ms)\n", s, since, (unsigned long long)tick, gin, gsince);
-                lastReported = s;
-            } else if (s == 0) lastReported = -1;
-            quiet = (calls == lastCalls && tick > lastTick) ? quiet + 1 : 0;
-            if (quiet == 3) std::fprintf(stderr, "[PGS:watchdog] no present call for 3 s while ticks advance (tick %llu, stage %d, gifTransfer holding lock=%d for %.0f ms)\n", (unsigned long long)tick, s, gin, gsince);
-            lastCalls = calls; lastTick = tick;
-        }
-    }).detach();
-    std::fprintf(stderr, "[PGS] GPU GS installed: paraLLEl-GS on '%s' (device index %d%s), GPU timestamps %d; software "
-                         "frontend receives no GIF packet in this mode\n",
-                 gpu.c_str(), dev, dev < 0 ? " = Granite default, discrete preferred" : "", ts ? 1 : 0);
+    S.watchdog = std::thread(watchdogMain);
+    // raylib stops its window loop while the window is minimised (PollInputEvents: glfwWaitEvents until restored) and
+    // then also ignores WM_CLOSE until the window is restored (PERF_013 T3c). With the GPU GS the loop keeps running
+    // (FLAG_WINDOW_ALWAYS_RUN); DMC_PGS_WINDOW_ALWAYS_RUN=0 keeps raylib's default. Main thread, after InitWindow.
+    const char *ar = std::getenv("DMC_PGS_WINDOW_ALWAYS_RUN");
+    const bool alwaysRun = !(ar && std::string(ar) == "0");
+    if (alwaysRun)
+    {
+        if (IsWindowReady())
+            SetWindowState(FLAG_WINDOW_ALWAYS_RUN);
+        else
+            SetConfigFlags(FLAG_WINDOW_ALWAYS_RUN);
+    }
+    const std::string devDesc = o.deviceIndex < 0 ? std::string("Granite default, discrete preferred")
+                                                  : "device index " + std::to_string(o.deviceIndex) + ", verified";
+    std::fprintf(stderr, "[PGS] GPU GS installed: paraLLEl-GS on '%s' (%s), GPU timestamps %d, scanout ring %u slots%s; "
+                         "software frontend receives no GIF packet in this mode; checkpoint SAVE disabled; window always-run %d; "
+                         "fallback %d (registers from the game-thread snapshot)\n",
+                 gpu.c_str(), devDesc.c_str(), o.gpuTimestamps ? 1 : 0,
+                 o.ringSlots < 1 ? 1u : (o.ringSlots > 8 ? 8u : o.ringSlots), test.c_str(), alwaysRun ? 1 : 0,
+                 S.fallbackEnabled ? 1 : 0);
     return true;
 }
