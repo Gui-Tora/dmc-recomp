@@ -2,8 +2,10 @@
 
 An experimental generator that computes the four FMAC lanes, **including their exact flags**, with SSE instructions.
 
-> **Status: prototype, not published and not in any branch.** It is a separate script that replaces one function of the
-> published generator. This document contains its method and data because the original note is not published.
+> **Status: opt-in generator option** (`make_vu1c.py --simd`, off by default), in
+> [`vu1_simd.py`](../../tools/vu1_replay/vu1_simd.py). Without the option the generated file does not change. With it, the
+> generated file is the one that was compiled for the measurements below, except for two comment lines. This document
+> contains the method and data because the original note is not published.
 >
 > All measurements are from 14 December 2026. They predate patch 47, so they were taken before `VRNEXT` was corrected, and
 > they used a Vulkan GS. **They are not the speed of `master`.**
@@ -13,7 +15,7 @@ An experimental generator that computes the four FMAC lanes, **including their e
 | Base | Default generator output in `master` | Yes |
 | E1a | `--fast-flags`, scalar | Yes, off by default |
 | R5 | Local GPU GS revision used for the in-game runs | No |
-| S3 / "SIMD" | The prototype described here | No |
+| S3 / "SIMD" | The option described here (`--simd`) | Yes, off by default |
 
 ## Question
 
@@ -24,7 +26,7 @@ function made 5,936 helper calls. Could one instruction handle four lanes withou
 
 ## Design
 
-*Version: SIMD prototype, not published.*
+*Version: SIMD option.*
 
 For each FMAC instruction:
 
@@ -42,7 +44,7 @@ It needs SSE4.1 for the blends. AVX2 was not evaluated.
 
 ## Variants compared
 
-*Version: isolated micro-benchmark, not published.*
+*Version: isolated micro-benchmark; the benchmark itself is not published.*
 
 - **Configuration:** the compiler options of the VU1 object in the game (`/O2 /Ob2 /d2OptimizeHugeFunctions`, precise
   floating point, no `/arch`), with the machine idle.
@@ -67,7 +69,7 @@ most of the time. A shortcut that pays off per lane does not pay off per vector;
 
 ## Exactness
 
-*Version: SIMD prototype, not published.*
+*Version: SIMD option.*
 
 The strict verify runs used the software GS. The GIF and image comparisons used the R5 Vulkan GS. In both cases only the
 office and the castle cinematic were covered: menus, movies and other rooms were not.
@@ -116,7 +118,7 @@ PAL real time is 50 fields/s, so neither scene reaches it. These two windows are
 
 ## Cost
 
-*Version: SIMD prototype, not published. One compilation of each object, Release, on the same machine.*
+*Version: SIMD option. One compilation of each object, Release, on the same machine.*
 
 | VU1 object | E1a | SIMD |
 |---|---|---|

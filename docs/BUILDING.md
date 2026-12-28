@@ -192,7 +192,7 @@ picture. `pipeline.py build` uses `ON`, and first checks that the package is pre
 By default every VU1 program is interpreted. You can generate compiled versions from your own executable:
 
 ```powershell
-python tools/vu1_replay/make_vu1c.py                # or add --fast-flags
+python tools/vu1_replay/make_vu1c.py                # or add --fast-flags or --simd
 ```
 
 This writes to `recomp/vu1c/`, which Git ignores. Re-run CMake and rebuild in Release, then select them at run time:

@@ -7,7 +7,7 @@ interpreter.
 |---|---|---|
 | `master` (46 PS2Recomp patches) | Everything below, unless a section says otherwise | Yes |
 | GPU GS branch, local revision "R5" | Same VU1 code; only the consumer of the GIF packets changes | An earlier stage is on `experiment/gs-vulkan-spike`; R5 itself is not published |
-| SIMD prototype | Changes how FMAC instructions are emitted, not this architecture. See [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | No |
+| SIMD option (`--simd`) | Changes how FMAC instructions are emitted, not this architecture. See [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | Yes, off by default |
 
 Source paths are relative to `ps2xRuntime/src/lib/` in PS2Recomp **with this project's patches applied**
 ([patches/README.md](../../patches/README.md)). The compiled path comes from patch 19

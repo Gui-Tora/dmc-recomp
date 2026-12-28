@@ -6,7 +6,7 @@ How the compiled VU1 programs are shown to behave like the interpreter, and what
 |---|---|---|
 | `master` (`fed3860`) | Offline bench, dispatcher tests, `verify` mode, all October results, `--fast-flags` | Yes |
 | R5 + `--fast-flags` (GPU GS) | In-game verify, GIF and image comparison | No; data included below |
-| SIMD prototype | See [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | No |
+| SIMD option | See [VU1_SIMD_RESEARCH.md](VU1_SIMD_RESEARCH.md) | Generator yes |
 
 ## Principle
 
