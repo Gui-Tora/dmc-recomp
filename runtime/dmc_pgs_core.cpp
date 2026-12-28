@@ -388,7 +388,9 @@ bool init(const Options &options, const SignalCallbacks &signals, std::string &g
     }
     c.device = std::make_unique<Device>();
     c.device->set_context(*c.ctx);
-    c.device->init_frame_contexts(4);
+    // Up to 8 pressure batches per field were observed plus 4 fixed ones; with fewer contexts a field waits for its own
+    // work. Granite rings allow at most 16.
+    c.device->init_frame_contexts(12);
     gpuName = c.device->get_gpu_properties().deviceName;
     c.iface = std::make_unique<GSInterface>();
     GSOptions opts = {};
