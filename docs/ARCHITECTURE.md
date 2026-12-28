@@ -120,6 +120,6 @@ guaranteed to be identical bit for bit; see [BUILDING.md](BUILDING.md#downloads)
 
 ## Not in `master`
 
-An experimental GPU backend for the GS, based on paraLLEl-GS, exists on the branch
-[`experiment/gs-vulkan-spike`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/gs-vulkan-spike). It is
-incomplete and is described there, not here.
+The branch [`experiment/xm2`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/xm2) adds an experimental GPU backend for the GS, based on
+paraLLEl-GS, a block-based VU1 generator and faster DMA and `UNPACK` paths. It is described there and in
+[MASTER_002.md](MASTER_002.md), not here. Other branches are listed in [BRANCHES.md](BRANCHES.md).

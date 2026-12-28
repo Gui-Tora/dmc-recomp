@@ -8,6 +8,17 @@ recompiled game code, binaries built from it, checkpoints, memory dumps or
 any other material derived from the game. You need your own legally obtained
 copy of the game to build and run anything.
 
+## Experimental milestone: MASTER_002 / XM2 (27 December 2026) — not in `master`
+
+PAL-speed gameplay demonstrated in tested areas with an experimental build. Results, checks, defects and limits are in
+[docs/MASTER_002.md](docs/MASTER_002.md).
+
+- Manual session from the executable to the first interior rooms of Mission 1: median 50.0 fields/s, slowest two-second window
+  45.3.
+- The source is on `experiment/xm2`: Vulkan GS, patch 43 and patches 48 to 52, and a block-based VU1 generator. It has not been built from a clean
+  clone.
+- Still open: music and sound effects, movement around stairs, interaction messages, shader pauses, combat and later missions.
+
 ## [Unreleased] — corrections after `fed3860` — still NOT PLAYABLE
 
 Patches 44 to 47 bring the lock from 42 to 46 entries. Patch identifiers are historical: there is no patch 43 in
