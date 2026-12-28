@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y siete patches actualmente activos en esta rama experimental (identificadores 1–47; en `master`
+arriba). Los cuarenta y ocho patches actualmente activos en esta rama experimental (identificadores 1–48; en `master`
 falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
@@ -1116,3 +1116,9 @@ falta el 43, que solo necesita el backend GPU):
       la puerta del castillo coinciden con PCSX2 en las escenas probadas.
       Documentación: `VISUAL_012B_vu0_r_register_per_vu0.md` (este directorio) y
       `analysis/notes/VISUAL_012B_VU0_R_REGISTER.md`.
+
+48. `MASTER_002_vu1_snapshot_copy.patch`. **Solo en la rama experimental `experiment/xm2`.** Copia SSE2 de la instantánea de 16 KiB de la memoria VU1 en el despachador nativo.
+    - `std::memcpy` usa `rep movsb` con ese tamaño. En el Ryzen 7 7735HS usado, esa instrucción es unas 20 veces más lenta cuando `(destino − origen) mod 4096 = 0x10`, y la posición de los dos bloques cambia en cada arranque.
+    - Medido provocando la posición mala: 55,0 fields/s frente a 79,8 con una posición normal; con el parche, 83,2 y 84,7 (escena de fuego, sin límite de velocidad). No acelera los arranques normales.
+    - Que los arranques lentos vistos sin provocarlos (unos 2 de 160) se debieran a esto es una inferencia: sus direcciones no se registraron.
+    - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.

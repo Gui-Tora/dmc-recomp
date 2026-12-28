@@ -1,0 +1,59 @@
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc b/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
+index 253b94127823431705efbfedcf4712db1a0fbc27..5a9ca01ffb2aed3714a3b8c24ed76727b3ee14a6 100644
+--- a/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
++++ b/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
+@@ -280,6 +280,27 @@ namespace vu1native
+ 
+ // One MSCAL (kind 0) or MSCNT (kind 1) call. Returns false when the dispatcher is disabled, in which
+ // case the caller runs its original code path.
++namespace vu1native
++{
++    // 16 KiB VU1 data snapshot. memcpy takes `rep movsb` at this size, whose speed on Zen 3 collapses when
++    // (dst - src) mod 4096 is a small positive value; both blocks live in the heap, so that depended on each start.
++    inline void copyVu1Data(uint8_t *dst, const uint8_t *src, size_t bytes)
++    {
++        static_assert(PS2_VU1_DATA_SIZE % 64u == 0u);
++        for (size_t i = 0; i < bytes; i += 64u)
++        {
++            const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
++            const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 16));
++            const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 32));
++            const __m128i d = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i + 48));
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), a);
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i + 16), b);
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i + 32), c);
++            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i + 48), d);
++        }
++    }
++}
++
+ inline bool PS2Runtime_vu1DispatchCall(VU1Interpreter &vu1, PS2Memory &memory, GS &gs, uint32_t kind,
+                                 uint32_t startPC, uint32_t top, uint32_t itop, uint64_t vsync)
+ {
+@@ -374,7 +395,7 @@ inline bool PS2Runtime_vu1DispatchCall(VU1Interpreter &vu1, PS2Memory &memory, G
+     if (s.mode == Mode::Native && prog && (kind == 0 || s.prevCompiledOk))
+     {
+         const VU1State snapshot = st;
+-        std::memcpy(s.dataSnapshot.data(), memory.getVU1Data(), PS2_VU1_DATA_SIZE);
++        vu1native::copyVu1Data(s.dataSnapshot.data(), memory.getVU1Data(), PS2_VU1_DATA_SIZE);
+         s.heldPackets.clear();
+         vu1c::Ctx ctx;
+         ctx.st = &st;
+@@ -428,7 +449,7 @@ inline bool PS2Runtime_vu1DispatchCall(VU1Interpreter &vu1, PS2Memory &memory, G
+         }
+         // rollback: architectural state, data memory, held PATH1 packets
+         st = snapshot;
+-        std::memcpy(memory.getVU1Data(), s.dataSnapshot.data(), PS2_VU1_DATA_SIZE);
++        vu1native::copyVu1Data(memory.getVU1Data(), s.dataSnapshot.data(), PS2_VU1_DATA_SIZE);
+         s.heldPackets.clear();
+         ++s.fallback[r & 7];
+         ++s.wFallback;
+@@ -448,7 +469,7 @@ inline bool PS2Runtime_vu1DispatchCall(VU1Interpreter &vu1, PS2Memory &memory, G
+         else
+         {
+             VU1State cst = st;
+-            std::memcpy(s.scratchData.data(), memory.getVU1Data(), PS2_VU1_DATA_SIZE);
++            vu1native::copyVu1Data(s.scratchData.data(), memory.getVU1Data(), PS2_VU1_DATA_SIZE);
+             s.heldPackets.clear();
+             vu1c::Ctx ctx;
+             ctx.st = &cst;
