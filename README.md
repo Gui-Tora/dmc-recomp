@@ -29,6 +29,11 @@
 > fifth of real time, with visible graphical errors and without music or sound
 > effects. There is no playable build to download.
 
+> [!NOTE]
+> **This is the `experiment/xm2` branch**: the source of the experimental XM2
+> build. It is not supported. Start with [docs/XM2.md](docs/XM2.md). The rest
+> of this page describes `master` as it was when the branch started.
+
 ## Purpose
 
 The project translates the original PS2 executable to C++ and runs it on a
