@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cincuenta patches actualmente activos en esta rama experimental (identificadores 1–50; en `master`
+arriba). Los cincuenta y uno patches actualmente activos en esta rama experimental (identificadores 1–51; en `master`
 falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
@@ -1133,4 +1133,10 @@ falta el 43, que solo necesita el backend GPU):
 50. `MASTER_002_dma_chain_segments.patch`. **Solo en la rama experimental `experiment/xm2`.** Cadenas DMA de origen (VIF0, VIF1 y GIF) en dos pasos: primero se leen las etiquetas y después se copia una sola vez.
     - Una cadena que termina no puede haber repetido estado, así que sobra el conjunto de estados visitados. Si se agota el presupuesto, hay un error, una etiqueta en KSEG2/3 o más de 32 MiB, no se cambia nada y decide el recorrido original.
     - Los búferes de cada canal se reutilizan; no son visibles para el juego ni para los puntos de control.
+    - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
+
+51. `MASTER_002_vif1_unpack_fast_path.patch`. **Solo en la rama experimental `experiment/xm2`.** Camino rápido SSE4.1 de `UNPACK` para V2-16, V3-32, V4-32, V4-8 y V4-5.
+    - Con y sin signo, modos 0, 1 y 3, con TOPS y vuelta en 0x3FF. Máscara, modo 2, `CL < WL`, bloques con huecos, otros formatos y datos truncados siguen por el bucle original.
+    - V2 y V3 conservan Z/W como el bucle original; no se afirma que el hardware haga lo mismo.
+    - Parches 50 y 51 juntos: resultado idéntico al original en 520.000 casos al azar, 290.304 `UNPACK` sistemáticos, 103 casos límite y 13 listas reales; −7,4 a −11,6 ms por field en cinco escenas pesadas.
     - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.

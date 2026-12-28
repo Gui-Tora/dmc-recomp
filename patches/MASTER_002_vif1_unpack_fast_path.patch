@@ -1,0 +1,189 @@
+diff --git a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+index 6196ede06c70635929f8c110ab68d5d59592af7a..596da57badf52d419778385a4c3560b7a201e171 100644
+--- a/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
++++ b/ps2xRuntime/src/lib/ps2_vif1_interpreter.cpp
+@@ -43,6 +43,167 @@ namespace
+ 
+         return static_cast<uint32_t>(tagLo & 0x7FFFu);
+     }
++
++    // PERF_016A: UNPACK fast path for the formats the game uses. Same writes as the general loop in processVIF1Data
++    // when there is no mask, CL >= WL and the destination advances by a constant step.
++    enum class UnpackFmt
++    {
++        V2_16S,
++        V2_16U,
++        V3_32,
++        V4_32,
++        V4_8S,
++        V4_8U,
++        V4_5,
++    };
++
++    template <UnpackFmt F, bool AddRow>
++    void unpackVectors(uint8_t *vu, uint32_t dest, uint32_t step, uint32_t count, const uint8_t *src,
++                       uint32_t readable, const uint32_t *rowRegs)
++    {
++        constexpr uint32_t kSrcBytes = (F == UnpackFmt::V3_32) ? 12u : (F == UnpackFmt::V4_32) ? 16u
++                                       : (F == UnpackFmt::V4_5) ? 2u : 4u;
++        const __m128i row = _mm_loadu_si128(reinterpret_cast<const __m128i *>(rowRegs));
++        for (uint32_t i = 0u; i < count; ++i, src += kSrcBytes, dest += step)
++        {
++            __m128i *const out = reinterpret_cast<__m128i *>(vu + (dest & 0x3FFu) * 16u);
++            __m128i v;
++            if constexpr (F == UnpackFmt::V4_32)
++            {
++                v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
++            }
++            else if constexpr (F == UnpackFmt::V3_32)
++            {
++                // The fourth word is discarded; never read it past the end of the packet.
++                if (i * 12u + 16u <= readable)
++                {
++                    v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
++                }
++                else
++                {
++                    uint32_t z;
++                    std::memcpy(&z, src + 8, sizeof(z));
++                    v = _mm_insert_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(src)), static_cast<int>(z), 2);
++                }
++            }
++            else if constexpr (F == UnpackFmt::V4_5)
++            {
++                uint16_t packed;
++                std::memcpy(&packed, src, sizeof(packed));
++                const uint32_t p = packed;
++                const uint32_t rgba = ((p & 0x001Fu) << 3) | ((p & 0x03E0u) << 6) | ((p & 0x7C00u) << 9) | ((p & 0x8000u) << 16);
++                v = _mm_cvtepu8_epi32(_mm_cvtsi32_si128(static_cast<int>(rgba)));
++            }
++            else
++            {
++                uint32_t raw;
++                std::memcpy(&raw, src, sizeof(raw));
++                const __m128i r = _mm_cvtsi32_si128(static_cast<int>(raw));
++                if constexpr (F == UnpackFmt::V2_16S)
++                    v = _mm_cvtepi16_epi32(r);
++                else if constexpr (F == UnpackFmt::V2_16U)
++                    v = _mm_cvtepu16_epi32(r);
++                else if constexpr (F == UnpackFmt::V4_8S)
++                    v = _mm_cvtepi8_epi32(r);
++                else
++                    v = _mm_cvtepu8_epi32(r);
++            }
++
++            // V2 and V3 keep the previous Z/W, which mode 1 still offsets with ROW.
++            if constexpr (F == UnpackFmt::V2_16S || F == UnpackFmt::V2_16U)
++            {
++                if constexpr (!AddRow)
++                {
++                    _mm_storel_epi64(out, v);
++                    continue;
++                }
++                v = _mm_blend_epi16(v, _mm_loadu_si128(out), 0xF0);
++            }
++            else if constexpr (F == UnpackFmt::V3_32)
++            {
++                v = _mm_blend_epi16(v, _mm_loadu_si128(out), 0xC0);
++            }
++            if constexpr (AddRow)
++                v = _mm_add_epi32(v, row);
++            _mm_storeu_si128(out, v);
++        }
++    }
++
++    template <UnpackFmt F>
++    void unpackVectors(bool addRow, uint8_t *vu, uint32_t dest, uint32_t step, uint32_t count, const uint8_t *src,
++                       uint32_t readable, const uint32_t *rowRegs)
++    {
++        if (addRow)
++            unpackVectors<F, true>(vu, dest, step, count, src, readable, rowRegs);
++        else
++            unpackVectors<F, false>(vu, dest, step, count, src, readable, rowRegs);
++    }
++
++    // Returns the payload bytes consumed, or 0 (nothing written) when the general loop must handle the command:
++    // mask, mode 2, CL < WL, blocks with gaps, other formats, or data past the end of the packet.
++    uint32_t unpackFast(const VIFRegisters &regs, uint8_t *vu, uint32_t cmd, const uint8_t *src, uint32_t available)
++    {
++        const uint32_t opcode = (cmd >> 24) & 0x7Fu;
++        const uint32_t imm = cmd & 0xFFFFu;
++        uint32_t cl = regs.cycle & 0xFFu;
++        uint32_t wl = (regs.cycle >> 8) & 0xFFu;
++        cl = (cl == 0u) ? 1u : cl;
++        wl = (wl == 0u) ? 1u : wl;
++        const uint32_t mode = regs.mode & 3u;
++        if (!vu || mode == 2u || (wl != 1u && wl != cl))
++            return 0u;
++
++        const uint32_t step = (wl == 1u) ? cl : 1u;
++        const uint32_t count = (((cmd >> 16) - 1u) & 0xFFu) + 1u; // NUM == 0 means 256
++        const bool addRow = mode == 1u;
++        const bool zeroExtend = (imm & 0x4000u) != 0u;
++        uint32_t dest = imm & 0x3FFu;
++        if ((imm & 0x8000u) != 0u)
++            dest += regs.tops & 0x3FFu;
++
++        uint32_t bytes = 0u;
++        switch (opcode)
++        {
++        case 0x65u: // V2-16
++            bytes = count * 4u;
++            if (bytes > available)
++                return 0u;
++            if (zeroExtend)
++                unpackVectors<UnpackFmt::V2_16U>(addRow, vu, dest, step, count, src, available, regs.row);
++            else
++                unpackVectors<UnpackFmt::V2_16S>(addRow, vu, dest, step, count, src, available, regs.row);
++            return bytes;
++        case 0x68u: // V3-32
++            bytes = count * 12u;
++            if (bytes > available)
++                return 0u;
++            unpackVectors<UnpackFmt::V3_32>(addRow, vu, dest, step, count, src, available, regs.row);
++            return bytes;
++        case 0x6Cu: // V4-32
++            bytes = count * 16u;
++            if (bytes > available)
++                return 0u;
++            unpackVectors<UnpackFmt::V4_32>(addRow, vu, dest, step, count, src, available, regs.row);
++            return bytes;
++        case 0x6Eu: // V4-8
++            bytes = count * 4u;
++            if (bytes > available)
++                return 0u;
++            if (zeroExtend)
++                unpackVectors<UnpackFmt::V4_8U>(addRow, vu, dest, step, count, src, available, regs.row);
++            else
++                unpackVectors<UnpackFmt::V4_8S>(addRow, vu, dest, step, count, src, available, regs.row);
++            return bytes;
++        case 0x6Fu: // V4-5 (ROW is never added)
++            bytes = (count * 2u + 3u) & ~3u;
++            if (bytes > available)
++                return 0u;
++            unpackVectors<UnpackFmt::V4_5>(false, vu, dest, step, count, src, available, regs.row);
++            return bytes;
++        default:
++            return 0u;
++        }
++    }
+ }
+ 
+ void PS2Memory::processVIF0Data(uint32_t srcPhys, uint32_t sizeBytes)
+@@ -314,6 +475,16 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
+         if (irq)
+             vif1_regs.stat |= (1u << 11); // INT
+ 
++        if ((opcode & 0x70u) == 0x60u)
++        {
++            const uint32_t consumed = unpackFast(vif1_regs, m_vu1Data, cmd, data + pos, sizeBytes - pos);
++            if (consumed != 0u)
++            {
++                pos += consumed;
++                continue;
++            }
++        }
++
+         if (opcode == VIF_NOP)
+         {
+             continue;

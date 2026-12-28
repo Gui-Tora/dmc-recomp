@@ -203,6 +203,10 @@
     {
       "path": "patches/MASTER_002_dma_chain_segments.patch",
       "sha256": "1347ea37cb6c267ea1432cb7510801086094666ad785946dbb9792fb19feb3df"
+    },
+    {
+      "path": "patches/MASTER_002_vif1_unpack_fast_path.patch",
+      "sha256": "5d34aed83b7088f971f5adbe8b7529c61dfecc2b998d4df8926f5524328f7cc3"
     }
   ],
   "patch_identity": {
@@ -211,5 +215,5 @@
     "timestamp": "1700000000 +0000",
     "message": "Apply DMC patchset (see upstream.lock.json: patches[])\n\nGenerated deterministically by scripts/pipeline.py bootstrap. Do not\nedit this commit directly -- edit the source patch file(s) in patches/\nand re-run bootstrap on a fresh vendor checkout instead."
   },
-  "patched_commit": "d7c0f9d08c24b8d35bc129c0b611b6dd649353ed"
+  "patched_commit": "397348d355052e083358c9776009c9bd5cf13300"
 }
