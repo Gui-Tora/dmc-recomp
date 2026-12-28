@@ -1,0 +1,36 @@
+{
+  "comment": "Metadata only (no game bytes): where the VU1 microcode lives in the user's own ELF and which entries make_vu1_fast.py compiles. The module table (sizes and hashes) is recomputed from the ELF.",
+  "elf": {
+    "name": "SLES_503.58",
+    "sha256": "d0753a6b3b2f00802a50758a872d8cf051725aa31c839aa8894eee30ce58bab4",
+    "crc32": "77654AD2",
+    "entry": "0x00100008"
+  },
+  "common": {
+    "fnv1a64": "a0dbee2aeac4dafa",
+    "vif_mpg_file_offsets": ["0x3f4184", "0x3f44e4", "0x3f48d4", "0x3f4d0c", "0x3f5214", "0x3f57ac", "0x3f5da4", "0x3f636c", "0x3f6894", "0x3f6e74"],
+    "main_entries": [
+      {"kind": 0, "pc": "0x0000"}, {"kind": 1, "pc": "0x00b8"}, {"kind": 1, "pc": "0x0300"}, {"kind": 1, "pc": "0x0348"},
+      {"kind": 0, "pc": "0x0f00"}, {"kind": 0, "pc": "0x1b00"}, {"kind": 0, "pc": "0x2100"}, {"kind": 0, "pc": "0x2700"},
+      {"kind": 1, "pc": "0x0fc0"}, {"kind": 1, "pc": "0x13a8"}, {"kind": 1, "pc": "0x13f0"}, {"kind": 1, "pc": "0x1bc0"},
+      {"kind": 1, "pc": "0x2098"}, {"kind": 1, "pc": "0x27c8"}, {"kind": 1, "pc": "0x2bc8"}, {"kind": 1, "pc": "0x20e0"},
+      {"kind": 1, "pc": "0x2c10"}, {"kind": 1, "pc": "0x21c8"}, {"kind": 1, "pc": "0x2668"}, {"kind": 1, "pc": "0x26b0"}
+    ],
+    "rest_programs": ["0x0500", "0x0a00", "0x1500", "0x2d00", "0x3300"]
+  },
+  "modules": {
+    "pc": "0x3980",
+    "images": [
+      {"vif_mpg_file_offset": "0x3f7554", "fnv1a64": "bf1756ffca82d307"},
+      {"vif_mpg_file_offset": "0x3f7af4", "fnv1a64": "96bd57784bfccc67"},
+      {"vif_mpg_file_offset": "0x3f8184", "fnv1a64": "bcc9cc17270694d1"},
+      {"vif_mpg_file_offset": "0x3f8e94", "fnv1a64": "3165a7a7678d97b0"},
+      {"vif_mpg_file_offset": "0x3f9494", "fnv1a64": "b97c14d761f54101"},
+      {"vif_mpg_file_offset": "0x3f9a34", "fnv1a64": "1319b2809c250a76"},
+      {"vif_mpg_file_offset": "0x3f9fc4", "fnv1a64": "9ae0e0cef64ea9ad"},
+      {"vif_mpg_file_offset": "0x3facb4", "fnv1a64": "d088c8ba4209fdf1"},
+      {"vif_mpg_file_offset": "0x3fb264", "fnv1a64": "b5629f8d024f9877"},
+      {"vif_mpg_file_offset": "0x3fb874", "fnv1a64": "eb76c5f7e9f3e2f0"}
+    ]
+  }
+}

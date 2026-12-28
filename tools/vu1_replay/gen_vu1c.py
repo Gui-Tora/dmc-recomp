@@ -152,6 +152,8 @@ def lower_usage(w):
         u.pipeline, u.latency, u.reads_clip = 'ialu', 1, True; u.write_vi(1)
     elif op == 0x1C:
         u.pipeline, u.latency, u.reads_clip = 'ialu', 1, True; u.write_vi(it)
+    elif op == 0x1A:  # FMAND does not wait for the MAC flags: it reads the last committed value
+        u.pipeline, u.latency = 'ialu', 1; u.read_vi(is_); u.write_vi(it)
     elif op == 0x20:
         u.pipeline = 'branch'
     elif op in (0x28, 0x29):
@@ -204,10 +206,12 @@ SUPPORTED_UPPER = {'NOP', 'ADDbc', 'SUBbc', 'MADDbc', 'MSUBbc', 'MULbc', 'MAXbc'
                    'MADD', 'MSUB', 'MAX', 'MINI', 'ADDAbc', 'SUBAbc', 'MADDAbc', 'MSUBAbc', 'MULAbc', 'MULAq', 'MULAi',
                    'ADDAq', 'ADDAi', 'SUBAq', 'SUBAi', 'MADDAq', 'MADDAi', 'MSUBAq', 'MSUBAi', 'ADDA', 'SUBA', 'MULA',
                    'MADDA', 'MSUBA', 'ITOF0', 'ITOF4', 'ITOF12', 'ITOF15', 'FTOI0', 'FTOI4', 'FTOI12', 'FTOI15', 'ABS',
-                   'CLIP'}
-SUPPORTED_LOWER = {'NOP', 'LQ', 'SQ', 'ILW', 'ISW', 'IADDIU', 'ISUBIU', 'FCAND', 'FCEQ', 'FCOR', 'FCGET', 'B', 'IBEQ',
+                   'CLIP', 'OPMULA', 'OPMSUB'}
+SUPPORTED_LOWER = {'FMAND', 'NOP', 'LQ', 'SQ', 'ILW', 'ISW', 'IADDIU', 'ISUBIU', 'FCAND', 'FCEQ', 'FCOR', 'FCGET', 'B', 'IBEQ',
                    'IBNE', 'IBLTZ', 'IBGTZ', 'IBLEZ', 'IBGEZ', 'IADD', 'ISUB', 'IADDI', 'IAND', 'IOR', 'MOVE', 'MR32',
                    'LQI', 'SQI', 'LQD', 'SQD', 'DIV', 'WAITQ', 'MTIR', 'MFIR', 'ILWR', 'ISWR', 'XTOP', 'XITOP', 'XGKICK'}
+# Decoded here (usage, latencies, reachability) for fast/, which compiles them; generate() rejects them.
+FAST_ONLY = {'FMAND', 'OPMULA', 'OPMSUB'}
 COND_BRANCH = {'IBEQ', 'IBNE', 'IBLTZ', 'IBGTZ', 'IBLEZ', 'IBGEZ'}
 
 
@@ -313,6 +317,8 @@ ACC_ROOTS = ('MADD', 'MSUB', 'ADD', 'SUB', 'MUL')
 
 def split_fmac(name):
     """('MADDAbc') -> ('MADD', 'bc', True); ('MULq') -> ('MUL', 'q', False)."""
+    if name in ('OPMULA', 'OPMSUB'):  # cross products: operand kind 'x'
+        return ('MUL', 'x', True) if name == 'OPMULA' else ('MSUB', 'x', False)
     for root in ACC_ROOTS:
         if name.startswith(root):
             rest = name[len(root):]
@@ -344,7 +350,7 @@ def fmac_parts(name, c):
 FMAC_NAMES = {'ADDbc', 'SUBbc', 'MADDbc', 'MSUBbc', 'MULbc', 'MULq', 'MULi', 'ADDq', 'ADDi', 'SUBq', 'SUBi', 'MADDq',
               'MADDi', 'MSUBq', 'MSUBi', 'ADD', 'SUB', 'MUL', 'MADD', 'MSUB', 'ADDAbc', 'SUBAbc', 'MADDAbc', 'MSUBAbc',
               'MULAbc', 'MULAq', 'MULAi', 'ADDAq', 'ADDAi', 'SUBAq', 'SUBAi', 'MADDAq', 'MADDAi', 'MSUBAq', 'MSUBAi',
-              'ADDA', 'SUBA', 'MULA', 'MADDA', 'MSUBA'}
+              'ADDA', 'SUBA', 'MULA', 'MADDA', 'MSUBA', 'OPMULA', 'OPMSUB'}
 
 
 def emit_upper(e, p):
@@ -688,7 +694,12 @@ def generate(img, entries, name):
     compiled, rejected = [], []
     for kind, pc in entries:
         try:
-            pairs.update(reachable(img, pc))
+            reached = reachable(img, pc)
+            for p in reached.values():
+                for op in (p.uname, p.lname):
+                    if op in FAST_ONLY:
+                        raise Unsupported(f'{p.pc:04x}: {op} is only compiled by fast/')
+            pairs.update(reached)
             compiled.append((kind, pc))
         except Unsupported as ex:
             rejected.append((kind, pc, str(ex)))

@@ -42,6 +42,13 @@ if(dmc_vu1c_sources)
     if(MSVC)
         set_source_files_properties(${dmc_vu1c_sources} TARGET_DIRECTORY ps2EntryRunner PROPERTIES
             COMPILE_OPTIONS "$<$<CONFIG:Release>:/d2OptimizeHugeFunctions>")
+        # Block-based programs (tools/vu1_replay/fast) use AVX2 intrinsics. Never add /fp:fast to any of these files.
+        foreach(vu1c_source IN LISTS dmc_vu1c_sources)
+            if(vu1c_source MATCHES "_fast\\.cpp$")
+                set_property(SOURCE "${vu1c_source}" TARGET_DIRECTORY ps2EntryRunner APPEND PROPERTY
+                    COMPILE_OPTIONS /arch:AVX2)
+            endif()
+        endforeach()
     endif()
 endif()
 target_include_directories(ps2EntryRunner BEFORE PRIVATE "${DMC_GENERATED_DIR}")
