@@ -1,7 +1,7 @@
 # Building and running XM2
 
 This branch holds the source of the experimental XM2 build. Results, checks and known defects are in
-[MASTER_002.md](https://github.com/Gui-Tora/dmc-recomp/blob/docs/master-002-xm2-milestone/docs/MASTER_002.md).
+[MASTER_002.md](https://github.com/Gui-Tora/dmc-recomp/blob/70c13400e7efad69978aeb7074a1bbf2f2c6ed00/docs/MASTER_002.md).
 It is not `master`, it is not supported, and other documents of this branch describe `master` as it was when the branch started.
 
 > **State.** The patched PS2Recomp sources were compared with those compiled for XM2: they are equal except for two comments. The VU1

@@ -12,13 +12,14 @@ Player-facing results are in `docs/MASTER_002.md` of the documentation branch. T
 | 52, window refresh rate | At 60, about 16 % of the images last more than 30 ms; at 240, almost none | — | The monitor itself |
 | 12 frame contexts | Waiting for the GPU falls from 2.41 to 0.14 ms (office) and from 3.50 to 0.14 ms (castle entrance); 23,551 image comparisons, none different | — | Vulkan validation layers |
 
-**In-game verification.** 767,868 VU1 calls compared with the interpreter, one field in 60: 0 different. Packets and images of 51,349 fields equal to those of the build that runs the interpreter as reference. One
-difference at tick 15180 is the interpreter's cycle counter, which had wrapped below zero.
+**In-game verification.** 767,868 VU1 calls compared with the interpreter, one field in 60: 0 different. Packets and images of 51,349 fields were also compared with two variants: the one that ran the
+interpreter in one field of 60, and one with the same fast VU1 code but without patches 50 and 51 and the 12 contexts. No comparison of the Mission 1
+interior against a build that only interprets VU1 exists. One difference at tick 15180 is the interpreter's cycle counter, which had wrapped below zero.
 
 **Refuted or corrected during the work**
 
 - A first comparison gave a ×65 gain for the VU1 code. It used an object built without `/d2OptimizeHugeFunctions` and is not valid.
-- A separate thread for VU1 was considered. The prototype queue cost about 2.5 ms per field, more than the new VU1 code takes: not pursued.
+- A separate thread for VU1 was considered. The new VU1 code takes about 2.5 ms per field, so there is little to gain: not pursued and not tried. (An earlier version of this note wrongly gave 2.5 ms as the cost of a prototype queue.)
 - One version with both variants of each block in a single function took more than nine minutes to compile, and an all-or-nothing version fell back in 92 % of the calls. Both were dropped.
 
 **Limits.** One machine, one long run. The reference is our interpreter, not a console.
