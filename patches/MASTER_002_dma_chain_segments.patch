@@ -1,0 +1,235 @@
+diff --git a/ps2xRuntime/src/lib/ps2_memory.cpp b/ps2xRuntime/src/lib/ps2_memory.cpp
+index 4eb538617ea671cb4bd860a851923dc236c7a887..31c0620931305b58f3f02a494dd0ec110c873f03 100644
+--- a/ps2xRuntime/src/lib/ps2_memory.cpp
++++ b/ps2xRuntime/src/lib/ps2_memory.cpp
+@@ -262,6 +262,37 @@ namespace
+         }
+     };
+ 
++    // PERF_016A: first pass of a source chain. It only reads tags and records where the data is; nothing is copied
++    // and no register changes. Host-side scratch, reused between chains and never visible to the guest.
++    struct DmaChainSegment
++    {
++        const uint8_t *src;
++        uint32_t bytes;
++    };
++
++    // Longer chains take the original walk; also bounds what the recycled buffers may keep.
++    constexpr uint64_t kDmaChainFastMaxBytes = 32ull * 1024ull * 1024ull;
++
++    thread_local std::vector<DmaChainSegment> t_chainSegments;
++    thread_local std::vector<uint8_t> t_chainBuffers[3]; // VIF0, VIF1, GIF
++
++    std::vector<uint8_t> &chainBufferPool(uint32_t channelBase)
++    {
++        return t_chainBuffers[((channelBase >> 12) & 0xFu) - 8u];
++    }
++
++    // Keeps the largest processed buffer (its size too, so the next chain does not zero-fill it again).
++    template <typename Transfers>
++    void recycleChainBuffers(Transfers &transfers, uint32_t channelBase)
++    {
++        std::vector<uint8_t> &pool = chainBufferPool(channelBase);
++        for (auto &p : transfers)
++        {
++            if (p.chainData.capacity() > pool.capacity() && p.chainData.capacity() <= 2u * kDmaChainFastMaxBytes)
++                pool.swap(p.chainData);
++        }
++    }
++
+     const char *dmaChannelName(uint32_t channelBase)
+     {
+         switch (channelBase)
+@@ -1537,7 +1568,167 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
+                     const char *chainError = nullptr;
+                     std::unordered_set<DmaChainState, DmaChainStateHash> chainStates;
+ 
+-                    while (true)
++                    // PERF_016A fast walk: no visited set. The next state depends only on (TADR, ASP, live ASRs) and on
++                    // memory that does not change during the walk, so a chain that terminates cannot have repeated a
++                    // state. Anything else (budget, error, TLB-mapped tags, huge chains) returns false with no side
++                    // effect and the original walk below decides, with its own error and register values.
++                    auto walkChainFast = [&]() -> bool
++                    {
++                        uint32_t tadr = tagAddr, s0 = asr0, s1 = asr1, sp = asp, upper = lastTagUpper;
++                        uint64_t total = 0;
++                        const bool sendTag =
++                            (channelBase == 0x10009000u || channelBase == 0x10008000u) && (chcr & 0x40u) != 0u;
++                        std::vector<DmaChainSegment> &segments = t_chainSegments;
++                        segments.clear();
++
++                        auto addSegment = [&](const uint8_t *src, uint32_t bytes)
++                        {
++                            if (!segments.empty() && segments.back().src + segments.back().bytes == src)
++                                segments.back().bytes += bytes;
++                            else
++                                segments.push_back({src, bytes});
++                        };
++
++                        for (uint32_t tags = 0;; ++tags)
++                        {
++                            // Tags at or next to KSEG2/3 may miss in the TLB: original walk.
++                            if (tags >= kDmaChainTagBudget || tadr >= 0xBFFFFFF0u)
++                                return false;
++                            const uint8_t *tagBase = m_rdram;
++                            uint32_t tagMax = PS2_RAM_SIZE;
++                            uint32_t physTag = tadr;
++                            if (tadr >= PS2_RAM_SIZE)
++                            {
++                                physTag = translateAddress(tadr);
++                                if (isScratchpad(tadr))
++                                {
++                                    tagBase = m_scratchpad;
++                                    tagMax = PS2_SCRATCHPAD_SIZE;
++                                }
++                            }
++                            if (physTag > tagMax - 16u)
++                                return false;
++
++                            const uint8_t *tp = tagBase + physTag;
++                            uint64_t tag;
++                            std::memcpy(&tag, tp, sizeof(tag));
++                            const uint32_t tagQwc = static_cast<uint32_t>(tag & 0xFFFFu);
++                            const uint32_t addr = static_cast<uint32_t>((tag >> 32) & 0x7FFFFFFFu);
++                            const uint32_t next = tadr + 16u;
++                            upper = static_cast<uint32_t>((tag >> 16) & 0xFFFFu);
++                            uint32_t dataAddr = next;
++                            bool endChain = false;
++
++                            switch (static_cast<uint32_t>((tag >> 28) & 0x7u))
++                            {
++                            case 0: // REFE
++                                dataAddr = addr;
++                                tadr = next;
++                                endChain = true;
++                                break;
++                            case 1: // CNT
++                                tadr = next + tagQwc * 16u;
++                                break;
++                            case 2: // NEXT
++                                tadr = addr;
++                                break;
++                            case 3: // REF
++                            case 4: // REFS
++                                dataAddr = addr;
++                                tadr = next;
++                                break;
++                            case 5: // CALL
++                                if (sp == 0u)
++                                    s0 = next + tagQwc * 16u;
++                                else if (sp == 1u)
++                                    s1 = next + tagQwc * 16u;
++                                else
++                                    return false;
++                                ++sp;
++                                tadr = addr;
++                                break;
++                            case 6: // RET
++                                if (sp == 2u)
++                                {
++                                    tadr = s1;
++                                    sp = 1u;
++                                }
++                                else if (sp == 1u)
++                                {
++                                    tadr = s0;
++                                    sp = 0u;
++                                }
++                                else
++                                {
++                                    endChain = true;
++                                }
++                                break;
++                            default: // END
++                                endChain = true;
++                                break;
++                            }
++
++                            if (sendTag)
++                            {
++                                total += 8u;
++                                addSegment(tp + 8, 8u);
++                            }
++                            if (tagQwc != 0u)
++                            {
++                                uint32_t bytes = tagQwc * 16u;
++                                total += bytes;
++                                const uint8_t *base = m_rdram;
++                                uint32_t maxSz = PS2_RAM_SIZE;
++                                uint32_t src = dataAddr;
++                                if (dataAddr >= PS2_RAM_SIZE)
++                                {
++                                    src = translateAddress(dataAddr);
++                                    if (isScratchpad(dataAddr))
++                                    {
++                                        base = m_scratchpad;
++                                        maxSz = PS2_SCRATCHPAD_SIZE;
++                                    }
++                                }
++                                while (bytes > 0u)
++                                {
++                                    if (src >= maxSz)
++                                        src = 0u;
++                                    const uint32_t chunk = std::min(bytes, maxSz - src);
++                                    addSegment(base + src, chunk);
++                                    bytes -= chunk;
++                                    src += chunk;
++                                }
++                            }
++                            if (total > kDmaChainFastMaxBytes)
++                                return false;
++                            if (endChain || (tieEnabled && ((tag >> 31) & 1u) != 0u))
++                                break;
++                        }
++
++                        if (total != 0u)
++                        {
++                            const size_t size = static_cast<size_t>(total);
++                            chainBuf.swap(chainBufferPool(channelBase));
++                            if (size > chainBuf.capacity())
++                                chainBuf.clear(); // do not move old contents when it grows
++                            chainBuf.resize(size);
++                            uint8_t *dst = chainBuf.data();
++                            for (const DmaChainSegment &s : segments)
++                            {
++                                std::memcpy(dst, s.src, s.bytes);
++                                dst += s.bytes;
++                            }
++                        }
++                        tagAddr = tadr;
++                        asr0 = s0;
++                        asr1 = s1;
++                        asp = sp;
++                        lastTagUpper = upper;
++                        return true;
++                    };
++                    const bool fastWalk = walkChainFast();
++
++                    while (!fastWalk)
+                     {
+                         if (tagsProcessed >= kDmaChainTagBudget)
+                         {
+@@ -1822,6 +2013,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
++    recycleChainBuffers(m_pendingGifTransfers, 0x1000A000u);
+     m_pendingGifTransfers.clear();
+ 
+     const bool hadVif0 = !m_pendingVif0Transfers.empty();
+@@ -1880,6 +2072,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
++    recycleChainBuffers(m_pendingVif0Transfers, 0x10008000u);
+     m_pendingVif0Transfers.clear();
+ 
+     const bool hadVif1 = !m_pendingVif1Transfers.empty();
+@@ -1938,6 +2131,7 @@ void PS2Memory::processPendingTransfers()
+             }
+         }
+     }
++    recycleChainBuffers(m_pendingVif1Transfers, 0x10009000u);
+     m_pendingVif1Transfers.clear();
+ 
+     if (m_gifArbiter)

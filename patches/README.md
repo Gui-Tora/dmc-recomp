@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y nueve patches actualmente activos en esta rama experimental (identificadores 1–49; en `master`
+arriba). Los cincuenta patches actualmente activos en esta rama experimental (identificadores 1–50; en `master`
 falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
@@ -1128,4 +1128,9 @@ falta el 43, que solo necesita el backend GPU):
     - Ningún programa cruza 0x3980 ni sale de su módulo; el generador lo comprueba. Los restos de un módulo anterior más largo no influyen.
     - Si una parte no se reconoce, se usa el hash completo, como antes, y en último término el intérprete.
     - **Limitación:** la tabla (solo hashes y tamaños) es específica de SLES_503.58 y está dentro del parche de vendor. Se conserva así porque es el código exacto que se validó; debe pasar al código generado antes de proponerlo para `master`.
+    - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
+
+50. `MASTER_002_dma_chain_segments.patch`. **Solo en la rama experimental `experiment/xm2`.** Cadenas DMA de origen (VIF0, VIF1 y GIF) en dos pasos: primero se leen las etiquetas y después se copia una sola vez.
+    - Una cadena que termina no puede haber repetido estado, así que sobra el conjunto de estados visitados. Si se agota el presupuesto, hay un error, una etiqueta en KSEG2/3 o más de 32 MiB, no se cambia nada y decide el recorrido original.
+    - Los búferes de cada canal se reutilizan; no son visibles para el juego ni para los puntos de control.
     - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
