@@ -135,7 +135,7 @@ are in [MASTER_002.md](MASTER_002.md).
 - **Later revision of that backend (R5).** Source on `experiment/xm2`; logs not published. With `--fast-flags`: 20.17 fields/s in the office and 14.69 in the
   castle, on 14 December 2026. Method and limits:
   [vu1/VU1_PERFORMANCE.md](vu1/VU1_PERFORMANCE.md#fast-flags-on-r5).
-- **SIMD VU1 code.** Generator option on `perf/vu1-simd-option`; logs not published. On top of the previous build: 30.62 fields/s in the office and 21.71 in the castle.
+- **SIMD VU1 code.** Generator option `--simd`, off by default; measured with the Vulkan GS, logs not published. On top of the previous build: 30.62 fields/s in the office and 21.71 in the castle.
   Method and limits: [vu1/VU1_SIMD_RESEARCH.md](vu1/VU1_SIMD_RESEARCH.md#in-game-result).
 
 ## Adding a measurement

@@ -47,6 +47,10 @@ Patches 44 to 47 bring the lock from 42 to 46 entries. Patch identifiers are his
   runs with the synchronous software GS, the first castle area was about 40 % slower and the castle gate scene about 80 %
   slower. The cause has not been isolated ([details](docs/PERFORMANCE.md#slowdown-observed-with-patch-47)).
 
+### VU1
+
+- `make_vu1c.py --simd` (PR #31): optional packed code for FMAC operations, off by default. Without it, the generated file is the same as before.
+
 What has been checked for each patch is recorded in
 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md#recent-corrections). Existing checkouts must move the PS2Recomp tree back to
 the pinned commit before running `bootstrap`; see

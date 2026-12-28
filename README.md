@@ -86,7 +86,7 @@ and the three columns are not interchangeable:
 |---|---|---|---|
 | Native (compiled) VU1 programs | Yes, opt-in. 17 entry points; other calls are interpreted | — | — |
 | Block-based VU1 generator, all VU1 programs, faster DMA and `UNPACK` | No | [`experiment/xm2`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/xm2) (XM2). The source was checked; a complete build from a clean clone was not made | The XM2 executable, which contains translated game code |
-| SIMD code for VU1 | No | Generator option on [`perf/vu1-simd-option`](https://github.com/Gui-Tora/dmc-recomp/tree/perf/vu1-simd-option) ([data](docs/vu1/VU1_SIMD_RESEARCH.md)) | — |
+| SIMD code for VU1 | Generator option `--simd`, off by default ([data](docs/vu1/VU1_SIMD_RESEARCH.md)). Not measured with the software GS | — | — |
 | Vulkan GS based on paraLLEl-GS | No | [`experiment/gs-vulkan-spike`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/gs-vulkan-spike), an earlier prototype checked in two scenes from checkpoints. The later revisions R4 and R5 are part of `experiment/xm2` | — |
 | From the executable to the first castle area in one session | Not shown at a usable speed. One long run went from a main-menu checkpoint through NEW GAME to the castle, at about 4 fields/s in the office | No | Yes, in recorded sessions (below) |
 | Manual control of Dante | First castle area, from a checkpoint | Not checked | Yes, in the same continuous sessions; with XM2 also in the first interior rooms |
