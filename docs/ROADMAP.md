@@ -25,7 +25,7 @@ Possible directions. None is a commitment, and any of them may be dropped.
 | Music | What does the rest of the sound driver need? |
 | GPU rendering of the GS | Can a paraLLEl-GS backend be accurate and stable enough for this game? XM2 uses it at full speed in the tested areas, but it cannot save checkpoints and lacks some GS operations |
 | Faster VU1 code | How should the block-based generator of XM2 be integrated? Its program table must leave the PS2Recomp patches first |
-| VIF1 and VU1 on their own thread | Not a priority: a prototype queue cost about 2.5 ms per field, more than the fast VU1 code itself takes |
+| VIF1 and VU1 on their own thread | Not a priority: the fast VU1 code takes about 2.5 ms per field, so a thread would gain little. Such a thread has not been tried |
 | VIF1 and VU1 recording and replay | Can both be measured and compared without running the game? |
 | HLE checks | Can more HLE functions be compared automatically with the game's own translated code? |
 | Faster software GS | How much is gained by testing depth earlier and filling flat sprites directly? |

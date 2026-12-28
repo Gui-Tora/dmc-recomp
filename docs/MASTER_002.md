@@ -12,7 +12,7 @@
 - Opening menu, NEW GAME, opening scenes, office cutscene, castle exterior and the first interior rooms of Mission 1, in one
   session started from the executable.
 - An average of 50.0 fields/s in the tested areas, with a controller, on one laptop.
-- In the previous local builds the same interior dropped to about 1.5 fields/s, because its VU1 programs were not compiled.
+- In the previous local build that was measured there, the same interior dropped to about 1.5 fields/s, because its VU1 programs were not compiled.
 
 **Fields per second are not unique images per second.** They count emulated video fields, and 50 is real time for PAL. How many
 different images the game draws per second was not measured.
@@ -25,16 +25,20 @@ Played by the maintainer on 27 December 2026, from the executable, with the cont
 
 | Metric | Value |
 |---|---:|
-| Two-second windows reported | 186 |
+| Log intervals (179 of about 2 s, 7 longer) | 186 |
 | Median / 5th percentile | 50.0 / 50.0 fields/s |
-| Slowest window | 45.3 fields/s |
-| Windows below 48 fields/s | 0.5 % |
+| Slowest 2 s interval | 50.0 fields/s |
+| Slowest interval of any length | 45.3 fields/s, averaged over 34 s that include the end of a movie |
 | VU1 calls in the last summary | 22,381,158, all compiled |
 | Exit code | 0 |
 
+The log only writes an interval when VU1 is used, so movies and loading are merged into long intervals (up to 64 s). **Pauses inside
+movies and loading are not measured.**
+
 ### Automated session
 
-One run of 1,195 s with recorded controller input. The last three minutes are a menu.
+One run of 1,195 s with recorded controller input, **started from a checkpoint in the castle**, not from the executable. The last three
+minutes are a menu.
 
 | Metric | Value |
 |---|---:|
@@ -47,7 +51,7 @@ The 62 ms pause appears at the same field in all four runs of this route. Its ca
 
 ### Without the speed limit
 
-One run. These values show the margin; they are **not** a sustained speed and not how the game is meant to run.
+One run from the same checkpoint. These values show the margin; they are **not** a sustained speed and not how the game is meant to run.
 
 | Area | Average fields/s | Worst 50-field window |
 |---|---:|---:|
@@ -70,7 +74,7 @@ shaders were compiled.
 | VU1 generator that emits one fast and one exact version of each basic block, with stalls resolved while generating | VU1 in the office: from 26.2 to 2.0–2.2 ms per field | `experiment/xm2` |
 | All VU1 programs of the executable compiled (10 common programs and 10 modules) | Mission 1 interior: from about 1.5 fields/s to full speed | `experiment/xm2`, patch 49 |
 | DMA chains and `UNPACK` without intermediate work | 7.4 to 11.6 ms less per field in five heavy scenes | `experiment/xm2`, patches 50 and 51 |
-| 12 Granite frame contexts instead of 4 | About 10 % more without the limit in the two castle scenes | `experiment/xm2` |
+| 12 Granite frame contexts instead of 4 | About 6 % more without the limit at the castle entrance and 13 % in the exterior | `experiment/xm2` |
 | SSE2 copy of VU1 memory | Removes occasional slow starts (cause inferred, not proven) | `experiment/xm2`, patch 48 |
 | Window refresh rate as an option | Steadier picture; emulated time does not change | `experiment/xm2`, patch 52 |
 
@@ -81,8 +85,10 @@ The VU1 interpreter and the software GS remain the reference paths.
 - **VU1 against our interpreter.** In the game, 767,868 calls were compared (about 201,000 in Mission 1), with no differences.
   Outside the game, an adversarial review of the first 20 entries compared 136,219 calls with no differences. Programs used by later areas have only been
   tested outside the game, with random data.
-- **Packets and pictures.** 51,349 fields and 51,344 pictures were equal to those of the build without the fast paths. One field differed in
-  an internal cycle counter: the interpreter's value had wrapped below zero.
+- **Packets and pictures.** In the automated route, 51,349 fields and 51,344 pictures were compared with two variants of the same build.
+  One ran the VU1 interpreter in one field of every 60: one field differed in an internal cycle counter, because the interpreter's value
+  had wrapped below zero. The other kept the fast VU1 code but not the DMA, `UNPACK` and Granite changes. The Mission 1 interior has **not**
+  been compared with a build that runs all its VU1 code in the interpreter.
 - **DMA and `UNPACK`.** 520,000 random cases, 290,304 systematic ones, 103 edge cases and 13 real lists, all equal to the original code.
 
 These checks compare XM2 with our own reference code. **They do not prove equality with a real PlayStation 2.**

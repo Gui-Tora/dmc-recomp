@@ -13,8 +13,8 @@ copy of the game to build and run anything.
 PAL-speed gameplay demonstrated in tested areas with an experimental build. Results, checks, defects and limits are in
 [docs/MASTER_002.md](docs/MASTER_002.md).
 
-- Manual session from the executable to the first interior rooms of Mission 1: median 50.0 fields/s, slowest two-second window
-  45.3.
+- Manual session from the executable to the first interior rooms of Mission 1: median 50.0 fields/s; lowest logged
+  average 45.3, over 34 s that include the end of a movie.
 - The source is on `experiment/xm2`: Vulkan GS, patch 43 and patches 48 to 52, and a block-based VU1 generator. It has not been built from a clean
   clone.
 - Still open: music and sound effects, movement around stairs, interaction messages, shader pauses, combat and later missions.

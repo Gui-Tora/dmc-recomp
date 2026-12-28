@@ -97,9 +97,10 @@ and the three columns are not interchangeable:
 
 On 27 December 2026 the maintainer played XM2 from the executable to the first
 interior rooms of Mission 1. The median and the 5th percentile were both
-50.0 fields/s, and the slowest two-second window was 45.3. In that session
-every VU1 call used compiled code. An automated run of 20 minutes also averaged
-50.0. Music and sound effects are missing, movement around stairs is wrong, and
+50.0 fields/s. The lowest logged average was 45.3, over 34 seconds that include
+the end of a movie; pauses inside movies and loading are not measured. In that
+session every VU1 call used compiled code. An automated run of 20 minutes, from
+a castle checkpoint, also averaged 50.0. Music and sound effects are missing, movement around stairs is wrong, and
 combat, enemies and later missions have not been validated.
 [Measurements, checks and limits](docs/MASTER_002.md).
 
