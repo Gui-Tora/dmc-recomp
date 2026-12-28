@@ -3,6 +3,8 @@
 State of `master` with 46 PS2Recomp patches. **The game is not playable.** Problems of VU1 itself are in
 [vu1/VU1_KNOWN_LIMITATIONS.md](vu1/VU1_KNOWN_LIMITATIONS.md).
 
+The experimental XM2 build has its own list of defects and limits in [MASTER_002.md](MASTER_002.md#known-defects-and-limits).
+
 ## Recent corrections
 
 The causes below are fixed in `master`. Before integration they were checked in test builds that also contained the
@@ -24,7 +26,7 @@ numbers and have not been validated.
   [PERFORMANCE.md](PERFORMANCE.md).
 - Player control has been tested only in the first castle area, mostly from development checkpoints: walking, running,
   jumping and landing. Unpublished experimental builds have been played from the executable to the first exterior
-  area, including one item pick-up and the inventory; see
+  area, including one item pick-up and the inventory, and the XM2 build also reached the first interior rooms of Mission 1; see
   [Experimental progress](../README.md#experimental-progress).
 - Combat, enemies, wider collision, later missions and the ending have **not** been validated.
 

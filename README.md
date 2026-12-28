@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="Status: not playable" src="https://img.shields.io/badge/status-not%20playable-b03a2e">
+  <img alt="Status: experimental gameplay" src="https://img.shields.io/badge/status-experimental%20gameplay-d97706">
   <img alt="Supported executable: PAL SLES_503.58" src="https://img.shields.io/badge/executable-PAL%20SLES__503.58-2e5a88">
   <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-4a4a4a">
   <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-4a4a4a"></a>
@@ -24,7 +24,15 @@
 
 ---
 
-> **Status: not playable.** The game boots, plays its opening movies and
+> **Experimental gameplay milestone (27 December 2026) — PAL-speed gameplay
+> demonstrated in tested areas.** An experimental build called XM2 went from
+> the menu to the first interior rooms of Mission 1 at an average of
+> 50 fields/s, played by hand. It does not show that the game can be completed.
+> **[Watch the recording](https://github.com/Gui-Tora/dmc-recomp/releases/tag/xm2-showcase-2026-12-27)** ·
+> [Results and limits](docs/MASTER_002.md) ·
+> [Source branch](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/xm2)
+
+> **Status of `master`: not playable.** The game boots, plays its opening movies and
 > renders its first 3D scenes, but those scenes run at roughly a tenth to a
 > fifth of real time, with visible graphical errors and without music or sound
 > effects. There is no playable build to download.
@@ -77,14 +85,26 @@ and the three columns are not interchangeable:
 | Work | In `master` | Public branch | Local only |
 |---|---|---|---|
 | Native (compiled) VU1 programs | Yes, opt-in. 17 entry points; other calls are interpreted | — | — |
-| SIMD code for VU1 | No | No | Prototype. No differences found in the two scenes checked ([data](docs/vu1/VU1_SIMD_RESEARCH.md)) |
-| Vulkan GS based on paraLLEl-GS | No | [`experiment/gs-vulkan-spike`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/gs-vulkan-spike), an earlier prototype checked in two scenes from checkpoints | Two later revisions, R4 and R5, with reworked presentation and packet handling |
+| Block-based VU1 generator, all VU1 programs, faster DMA and `UNPACK` | No | [`experiment/xm2`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/xm2) (XM2). The source was checked; a complete build from a clean clone was not made | The XM2 executable, which contains translated game code |
+| SIMD code for VU1 | Generator option `--simd`, off by default ([data](docs/vu1/VU1_SIMD_RESEARCH.md)). Not measured with the software GS | — | — |
+| Vulkan GS based on paraLLEl-GS | No | [`experiment/gs-vulkan-spike`](https://github.com/Gui-Tora/dmc-recomp/tree/experiment/gs-vulkan-spike), an earlier prototype checked in two scenes from checkpoints. The later revisions R4 and R5 are part of `experiment/xm2` | — |
 | From the executable to the first castle area in one session | Not shown at a usable speed. One long run went from a main-menu checkpoint through NEW GAME to the castle, at about 4 fields/s in the office | No | Yes, in recorded sessions (below) |
-| Manual control of Dante | First castle area, from a checkpoint | Not checked | Yes, in the same continuous sessions |
+| Manual control of Dante | First castle area, from a checkpoint | Not checked | Yes, in the same continuous sessions; with XM2 also in the first interior rooms |
 | Exploring, picking up an item, inventory | The status menu opens; its pictures are corrected by patches 44 and 45 ([checks](docs/KNOWN_ISSUES.md#recent-corrections)); picking up items has not been validated | Not checked | Yes, in the first exterior area only |
 | Corrections to menus, lighting and VU0 random numbers (patches 44–47) | Yes ([checks](docs/KNOWN_ISSUES.md#recent-corrections)) | No | — |
 
-### Continuous sessions in local builds
+### XM2: PAL speed in the tested areas
+
+On 27 December 2026 the maintainer played XM2 from the executable to the first
+interior rooms of Mission 1. The median and the 5th percentile were both
+50.0 fields/s. The lowest logged average was 45.3, over 34 seconds that include
+the end of a movie; pauses inside movies and loading are not measured. In that
+session every VU1 call used compiled code. An automated run of 20 minutes, from
+a castle checkpoint, also averaged 50.0. Music and sound effects are missing, movement around stairs is wrong, and
+combat, enemies and later missions have not been validated.
+[Measurements, checks and limits](docs/MASTER_002.md).
+
+### Earlier sessions in local builds
 
 Between 14 and 25 December 2026 the maintainer played five recorded sessions
 of 11 to 15 minutes. Each one started from the executable, without a
@@ -112,8 +132,8 @@ first three sessions a Yellow Orb was also picked up.
 - **Not covered.** Combat, enemy behaviour, damage, the castle interior and
   later missions have not been validated in any build.
 
-These sessions show how far the experiments reach. They do not make the game
-playable, and the Vulkan and SIMD work may never be merged.
+These sessions came before XM2. They do not make the game playable, and the
+experimental work may never be merged.
 
 ## Supported version
 
@@ -186,7 +206,8 @@ More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Performance
 
-PAL runs at 50 fields per second. Movies reach it; 3D scenes do not.
+PAL runs at 50 fields per second. With `master`, movies reach it and 3D scenes
+do not. The XM2 experiment [reaches it in the tested areas](docs/MASTER_002.md).
 
 | Scene | Default GS (synchronous) | Optional asynchronous GS |
 |---|---|---|
@@ -206,8 +227,8 @@ about 4.1 fields per second, and the castle gate scene from 7.7 to about 1.5.
 The cause has not been isolated, and a new baseline has not been measured. See
 [Performance](docs/PERFORMANCE.md#slowdown-observed-with-patch-47).
 
-These figures do not apply to the experimental Vulkan or SIMD builds, whose
-measurements are documented separately and also predate patch 47.
+These figures do not apply to the experimental Vulkan and VU1 builds, which are
+documented separately.
 
 The limit is the CPU. Software rasterisation of the Graphics Synthesizer (GS)
 and execution of Vector Unit 1 (VU1) take most of each field, while the
@@ -235,7 +256,7 @@ version of the game is PAL.
 
 ## Known limitations
 
-- 3D scenes are far below real time.
+- With `master`, 3D scenes are far below real time.
 - Music and sound effects are not implemented.
 - Enemy behaviour, damage and combat depend on the VU0 random numbers corrected
   by patch 47 and have not been validated.
@@ -255,6 +276,8 @@ and effect corrections, is in [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
 | Understand the design | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Follow the VU1 work | [docs/vu1/VU1_ARCHITECTURE.md](docs/vu1/VU1_ARCHITECTURE.md) |
 | Read the investigations | [docs/RESEARCH.md](docs/RESEARCH.md); the original notes in [`analysis/notes/`](analysis/notes/RESEARCH_INDEX.md) are mostly in Spanish |
+| See the XM2 results | [docs/MASTER_002.md](docs/MASTER_002.md) |
+| Know what each branch is for | [docs/BRANCHES.md](docs/BRANCHES.md) |
 | See what is planned | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | See what changed | [CHANGELOG.md](CHANGELOG.md) |
 

@@ -8,6 +8,17 @@ recompiled game code, binaries built from it, checkpoints, memory dumps or
 any other material derived from the game. You need your own legally obtained
 copy of the game to build and run anything.
 
+## Experimental milestone: MASTER_002 / XM2 (27 December 2026) — not in `master`
+
+PAL-speed gameplay demonstrated in tested areas with an experimental build. Results, checks, defects and limits are in
+[docs/MASTER_002.md](docs/MASTER_002.md).
+
+- Manual session from the executable to the first interior rooms of Mission 1: median 50.0 fields/s; lowest logged
+  average 45.3, over 34 s that include the end of a movie.
+- The source is on `experiment/xm2`: Vulkan GS, patch 43 and patches 48 to 52, and a block-based VU1 generator. It has not been built from a clean
+  clone.
+- Still open: music and sound effects, movement around stairs, interaction messages, shader pauses, combat and later missions.
+
 ## [Unreleased] — corrections after `fed3860` — still NOT PLAYABLE
 
 Patches 44 to 47 bring the lock from 42 to 46 entries. Patch identifiers are historical: there is no patch 43 in
@@ -35,6 +46,10 @@ Patches 44 to 47 bring the lock from 42 to 46 entries. Patch identifiers are his
 - Performance figures from before this patch are not comparable with later builds in scenes with effects. In diagnostic
   runs with the synchronous software GS, the first castle area was about 40 % slower and the castle gate scene about 80 %
   slower. The cause has not been isolated ([details](docs/PERFORMANCE.md#slowdown-observed-with-patch-47)).
+
+### VU1
+
+- `make_vu1c.py --simd` (PR #31): optional packed code for FMAC operations, off by default. Without it, the generated file is the same as before.
 
 What has been checked for each patch is recorded in
 [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md#recent-corrections). Existing checkouts must move the PS2Recomp tree back to

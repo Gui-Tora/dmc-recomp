@@ -10,6 +10,9 @@ fifth of it.
 > A new baseline has not been measured. Diagnostic runs show that some scenes are slower with the patch: see
 > [below](#slowdown-observed-with-patch-47).
 
+**XM2.** An experimental build, not `master`, averaged 50 fields/s in the tested areas of the opening and Mission 1, with patch 47
+included. Its measurements are in [MASTER_002.md](MASTER_002.md#measurements) and must not be mixed with the tables below.
+
 ## Slowdown observed with patch 47
 
 *Diagnostic runs of 26 December 2026 with the software GS, not a benchmark. Fields per second.*
@@ -122,16 +125,17 @@ The office row for the last change excludes two runs disturbed by other programs
 
 ## Experimental work, not in `master`
 
-These results come from builds with a Vulkan GS and also predate patch 47. They are not speeds of `master`.
+These results come from builds with a Vulkan GS and also predate patch 47. They are not speeds of `master`. The later XM2 results
+are in [MASTER_002.md](MASTER_002.md).
 
 - **GPU GS backend.** With a paraLLEl-GS prototype, `--fast-flags` reduced VU1 time from 47.9 to 37.7 ms per field in
   the office and from 61.0 to 49.4 ms in the castle, and raised speed from 13.9 to 16.1 and from 12.0 to 13.9 fields/s
   ([PERF_012C](../analysis/notes/PERF_012C_VU1_FAST_FLAGS.md)). The option is in `master`; these results, obtained with
   the GPU backend, do not apply to its software GS.
-- **Later revision of that backend (R5).** Not published. With `--fast-flags`: 20.17 fields/s in the office and 14.69 in the
+- **Later revision of that backend (R5).** Source on `experiment/xm2`; logs not published. With `--fast-flags`: 20.17 fields/s in the office and 14.69 in the
   castle, on 14 December 2026. Method and limits:
   [vu1/VU1_PERFORMANCE.md](vu1/VU1_PERFORMANCE.md#fast-flags-on-r5).
-- **SIMD VU1 code.** Not published. On top of the previous build: 30.62 fields/s in the office and 21.71 in the castle.
+- **SIMD VU1 code.** Generator option `--simd`, off by default; measured with the Vulkan GS, logs not published. On top of the previous build: 30.62 fields/s in the office and 21.71 in the castle.
   Method and limits: [vu1/VU1_SIMD_RESEARCH.md](vu1/VU1_SIMD_RESEARCH.md#in-game-result).
 
 ## Adding a measurement
