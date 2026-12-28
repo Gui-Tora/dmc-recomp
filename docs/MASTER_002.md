@@ -103,6 +103,9 @@ These checks compare XM2 with our own reference code. **They do not prove equali
 
 - **Source.** `experiment/xm2` reproduces the PS2Recomp sources compiled for XM2, file by file, except for two comments. This was checked with
   `pipeline.py` from a new clone.
+- **Partial build.** On 28 December 2026 the changed runtime sources and the VU1 programs were compiled from that branch and linked with the
+  remaining objects of XM2. From an office checkpoint, 98,785 VU1 calls equalled the interpreter's and a one-minute run stayed at
+  50.0 fields/s.
 - **Not demonstrated.** A complete build from a clean clone has not been made. The XM2 executable was linked from objects of earlier
   incremental builds.
 - **Not distributed.** The executable contains code translated from the game, so it is not published. Logs, checkpoints and
