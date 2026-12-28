@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cincuenta y uno patches actualmente activos en esta rama experimental (identificadores 1–51; en `master`
+arriba). Los cincuenta y dos patches actualmente activos en esta rama experimental (identificadores 1–52; en `master`
 falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
@@ -1139,4 +1139,8 @@ falta el 43, que solo necesita el backend GPU):
     - Con y sin signo, modos 0, 1 y 3, con TOPS y vuelta en 0x3FF. Máscara, modo 2, `CL < WL`, bloques con huecos, otros formatos y datos truncados siguen por el bucle original.
     - V2 y V3 conservan Z/W como el bucle original; no se afirma que el hardware haga lo mismo.
     - Parches 50 y 51 juntos: resultado idéntico al original en 520.000 casos al azar, 290.304 `UNPACK` sistemáticos, 103 casos límite y 13 listas reales; −7,4 a −11,6 ms por field en cinco escenas pesadas.
+    - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
+
+52. `MASTER_002_window_fps_option.patch`. **Solo en la rama experimental `experiment/xm2`.** `PS2X_WINDOW_FPS` fija la frecuencia de refresco de la ventana (60 por defecto, como antes; 0 = sin límite).
+    - Solo afecta a la ventana, nunca al reloj emulado. Con 50 fields/s y la ventana a 60, cerca del 16 % de las imágenes duraban más de 30 ms; a 240, casi ninguna. No mide el monitor.
     - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.

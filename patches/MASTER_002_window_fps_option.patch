@@ -1,0 +1,17 @@
+diff --git a/ps2xRuntime/src/lib/ps2_runtime.cpp b/ps2xRuntime/src/lib/ps2_runtime.cpp
+index 868bdafc8b8b284b24bc81a6a277efa1f306edb9..aa45b3b18743fadc919256373749ef557cf32685 100644
+--- a/ps2xRuntime/src/lib/ps2_runtime.cpp
++++ b/ps2xRuntime/src/lib/ps2_runtime.cpp
+@@ -756,7 +756,11 @@ bool PS2Runtime::initialize(const char *title)
+         InitAudioDevice();
+         m_audioBackend.setAudioReady(IsAudioDeviceReady());
+ #endif
+-        SetTargetFPS(60);
++        {
++            // Window refresh only (never the emulated clock). Default 60 = previous behaviour; 0 = uncapped.
++            const char *fps = std::getenv("PS2X_WINDOW_FPS");
++            SetTargetFPS(fps && *fps ? std::atoi(fps) : 60);
++        }
+         if (m_debugUiInitCallback)
+         {
+             m_debugUiInitCallback(*this, m_debugUiUserData);
