@@ -1,0 +1,60 @@
+diff --git a/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc b/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
+index 5a9ca01ffb2aed3714a3b8c24ed76727b3ee14a6..d19532a3f1d8654ecc8a0ea2d11400970d3505b0 100644
+--- a/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
++++ b/ps2xRuntime/src/lib/ps2_vu1_native_dispatch.inc
+@@ -56,6 +56,7 @@ namespace vu1native
+ 
+         uint64_t lastGeneration = ~0ull;
+         uint64_t codeHash = 0;
++        uint64_t commonImage = 0, moduleImage = 0; // registry keys of the two independent micro memory parts
+         uint64_t cycleOffset = 0;
+         // The interpreter's private cycle counter after its last run (priming does not move it; compiled
+         // calls do not touch it). Interpreter deltas are measured on it, because state.cycles need not
+@@ -280,6 +281,25 @@ namespace vu1native
+ 
+ // One MSCAL (kind 0) or MSCNT (kind 1) call. Returns false when the dispatcher is disabled, in which
+ // case the caller runs its original code path.
++namespace vu1modules
++{
++// Printed by tools/vu1_replay/fast/make_vu1_fast.py --print-regions: hashes and sizes only (SLES_503.58, ELF d0753a6b).
++inline constexpr uint64_t kCommonHash = 0x9f86e65f9f1276faull, kCommonImage = 0xa0dbee2aeac4dafaull;
++struct Module { uint32_t size; uint64_t hash, image; };
++inline constexpr Module kModules[] = {
++    {0x588u, 0x352320324d2c0162ull, 0xbf1756ffca82d307ull},
++    {0x678u, 0xf6cfc881c4edef1eull, 0x96bd57784bfccc67ull},
++    {0x600u, 0x44abf4b589e05008ull, 0xbcc9cc17270694d1ull},
++    {0x5e0u, 0x7770776d330ffdd9ull, 0x3165a7a7678d97b0ull},
++    {0x588u, 0xcabd6acc9a38e890ull, 0xb97c14d761f54101ull},
++    {0x570u, 0x6963e0fbcc88b25full, 0x1319b2809c250a76ull},
++    {0x5e0u, 0x8a6784473b22328cull, 0x9ae0e0cef64ea9adull},
++    {0x590u, 0x8064636fdf8c1c30ull, 0xd088c8ba4209fdf1ull},
++    {0x5f0u, 0xdf4455d18ebf9186ull, 0xb5629f8d024f9877ull},
++    {0x660u, 0x40b9160cff1a26e5ull, 0xeb76c5f7e9f3e2f0ull},
++};
++}
++
+ namespace vu1native
+ {
+     // 16 KiB VU1 data snapshot. memcpy takes `rep movsb` at this size, whose speed on Zen 3 collapses when
+@@ -316,10 +336,19 @@ inline bool PS2Runtime_vu1DispatchCall(VU1Interpreter &vu1, PS2Memory &memory, G
+     if (generation != s.lastGeneration)
+     {
+         s.lastGeneration = generation;
+-        s.codeHash = fnv(memory.getVU1Code(), PS2_VU1_CODE_SIZE);
++        const uint8_t *code = memory.getVU1Code();
++        s.codeHash = fnv(code, PS2_VU1_CODE_SIZE);
++        // The game uploads ten common blocks (0x0000-0x3930) and swaps one of ten modules at 0x3980. No program
++        // crosses 0x3980 or leaves its module (checked when generating), so each part is identified on its own;
++        // bytes left over from a longer previous module do not matter.
++        s.commonImage = fnv(code, 0x3980u) == vu1modules::kCommonHash ? vu1modules::kCommonImage : s.codeHash;
++        s.moduleImage = s.codeHash;
++        for (const auto &m : vu1modules::kModules)
++            if (fnv(code + 0x3980u, m.size) == m.hash)
++                s.moduleImage = m.image;
+     }
+     const uint32_t entry = kind == 0 ? (startPC & 0x3FFFu) : st.pc;
+-    const vu1c::Program *prog = vu1c::lookup(s.codeHash, kind, entry);
++    const vu1c::Program *prog = vu1c::lookup(entry < 0x3980u ? s.commonImage : s.moduleImage, kind, entry);
+     ++s.calls;
+     ++s.wCalls;
+     if (!prog)

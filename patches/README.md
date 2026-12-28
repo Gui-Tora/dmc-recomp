@@ -63,7 +63,7 @@ reproducibilidad, dos clones independientes desde GitHub) y migración:
 
 Orden de aplicación = orden declarado en `upstream.lock.json: patches[]`
 (cada uno se aplica sobre el resultado del anterior; ver mecanismo
-arriba). Los cuarenta y ocho patches actualmente activos en esta rama experimental (identificadores 1–48; en `master`
+arriba). Los cuarenta y nueve patches actualmente activos en esta rama experimental (identificadores 1–49; en `master`
 falta el 43, que solo necesita el backend GPU):
 
 1. `BLOCKER_002_cdmodule_service.patch` (convención A — companion
@@ -1121,4 +1121,11 @@ falta el 43, que solo necesita el backend GPU):
     - `std::memcpy` usa `rep movsb` con ese tamaño. En el Ryzen 7 7735HS usado, esa instrucción es unas 20 veces más lenta cuando `(destino − origen) mod 4096 = 0x10`, y la posición de los dos bloques cambia en cada arranque.
     - Medido provocando la posición mala: 55,0 fields/s frente a 79,8 con una posición normal; con el parche, 83,2 y 84,7 (escena de fuego, sin límite de velocidad). No acelera los arranques normales.
     - Que los arranques lentos vistos sin provocarlos (unos 2 de 160) se debieran a esto es una inferencia: sus direcciones no se registraron.
+    - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
+
+49. `MASTER_002_vu1_dispatch_regions.patch`. **Solo en la rama experimental `experiment/xm2`.** El despachador VU1 identifica por separado la parte común de la micromemoria (0x0000–0x397F) y el módulo cargado en 0x3980.
+    - El juego sube diez bloques comunes y cambia uno de diez módulos en 0x3980. Con un único hash de los 16 KiB, cada módulo nuevo dejaba sin programas compilados también a la parte común: en el interior de la Misión 1 todo pasaba al intérprete (1,5 fields/s).
+    - Ningún programa cruza 0x3980 ni sale de su módulo; el generador lo comprueba. Los restos de un módulo anterior más largo no influyen.
+    - Si una parte no se reconoce, se usa el hash completo, como antes, y en último término el intérprete.
+    - **Limitación:** la tabla (solo hashes y tamaños) es específica de SLES_503.58 y está dentro del parche de vendor. Se conserva así porque es el código exacto que se validó; debe pasar al código generado antes de proponerlo para `master`.
     - Validación de conjunto y límites: `analysis/notes/MASTER_002_XM2.md`.
