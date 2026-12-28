@@ -44,6 +44,17 @@ are identical. Conditions and proof: `analysis/notes/PERF_012C_VU1_FAST_FLAGS.md
 - MAC/status stay exact: the micro memory image contains `FMAND` readers (`0x0740`, `0x2500`,
   `0x3110`), so they must never be dropped.
 
+### Optional: packed FMAC (`--simd`)
+
+```
+python tools/vu1_replay/make_vu1c.py --simd           # off by default
+```
+
+`vu1_simd.py` computes the four lanes of each FMAC, with their exact flags, using SSE4.1. Everything else is generated as
+before, so results, flags, cycles and PATH1 packets are meant to be identical; the output starts with `1772e44e`. It
+replaces the FMAC emission that `--fast-flags` changes. It also needs the Release `/d2OptimizeHugeFunctions` option. Method, checks and limits:
+[`docs/vu1/VU1_SIMD_RESEARCH.md`](../../docs/vu1/VU1_SIMD_RESEARCH.md).
+
 Run-time selection (runtime patch `GAMEPLAY_001K_vu1_native_dispatch.patch`):
 
 | `PS2X_VU1_NATIVE` | Behaviour |
@@ -65,6 +76,7 @@ PATH1 packets), `PS2X_VU1_TRACE_CALLS=<n>` (input/output hashes of the first n c
 |---|---|
 | `make_vu1c.py` + `dmc_vu1_programs.json` | Reproducible generation from the user's ELF (manifest = metadata only). |
 | `gen_vu1c.py` | Generator: one C++ function per micro-memory image for the listed entries ("compiled scoreboard"); entries whose reachable code is outside the supported subset are rejected. |
+| `vu1_simd.py` | FMAC emission for `--simd`. |
 | `vu1isa.py` | VU1 micro-instruction decoding. |
 | `vu1c_support.h` | Forwards to the runtime's `vu/ps2_vu1_native.h`. |
 | `main.cpp` | Offline bench: replays captured `MSCAL`/`MSCNT` calls through the unmodified interpreter and compares bit for bit; compiled A/B, differential fuzzing, dispatcher integration tests. |

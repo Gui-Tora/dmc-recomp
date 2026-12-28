@@ -1,6 +1,6 @@
 """Generate the compiled VU1 programs of Devil May Cry locally, from the user's own ELF.
 
-    python tools/vu1_replay/make_vu1c.py [--elf original/SLES_503.58] [--out recomp/vu1c] [--fast-flags]
+    python tools/vu1_replay/make_vu1c.py [--elf original/SLES_503.58] [--out recomp/vu1c] [--fast-flags] [--simd]
 
 For every image of dmc_vu1_programs.json: verifies the ELF identity (SHA-256), rebuilds the 16 KiB VU1
 micro memory by applying the listed VIF1 MPG commands found in the ELF file, checks the image hash the
@@ -43,10 +43,15 @@ def main():
     ap.add_argument('--fast-flags', action='store_true',
                     help='PERF_012C E1a: exact fast path for the FMAC MAC/status flags (off by default; needs the '
                          'Release /d2OptimizeHugeFunctions build of CMakeLists.txt to pay off)')
+    ap.add_argument('--simd', action='store_true',
+                    help='packed SSE4.1 FMAC with exact flags (off by default; same results; see vu1_simd.py)')
     args = ap.parse_args()
     if args.fast_flags:
         import gen_vu1c
         gen_vu1c.FAST_FLAGS = True
+    if args.simd:
+        import gen_vu1c
+        gen_vu1c.SIMD = True
     manifest = json.loads(Path(args.manifest).read_text(encoding='utf-8'))
     elf = Path(args.elf).read_bytes()
     sha = hashlib.sha256(elf).hexdigest()
